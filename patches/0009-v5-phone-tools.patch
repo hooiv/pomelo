@@ -1,0 +1,1425 @@
+Pomelo v5 on top of the v4 series.
+
+Docked DevTools is placed in a vertical split: the page keeps a layout weight
+and the DevTools container view is reparented into the other pane.
+
+Cross-device sync uploads or downloads an encrypted snapshot of tabs, notes,
+sessions, filters, and group names to an https server. The passphrase is not a
+Google account. The local loopback backend is unchanged.
+
+The filter parser now accepts /regex/ rules and ## cosmetic selectors, and a
+menu downloads EasyList into a file the parser reads. Reader look cycles theme,
+font, and width. Edge swipes from the screen edges go back or forward. Tab
+groups can be named and colored, with a strip of those groups. Incognito can
+use the device lock via the Android Keystore, or a hashed PIN.
+
+diff --git aa/chrome/android/chrome_java_sources.gni bb/chrome/android/chrome_java_sources.gni
+index 5242c4b..3ad62b7 100644
+--- aa/chrome/android/chrome_java_sources.gni
++++ bb/chrome/android/chrome_java_sources.gni
+@@ -1015,6 +1015,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/policy/PolicyAuditor.java",
+   "java/src/org/chromium/chrome/browser/policy/PolicyAuditorBridge.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
++  "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
+diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java bb/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index b28a7a8..1a61b1e 100644
+--- aa/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ bb/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -33,6 +33,7 @@ import android.util.TypedValue;
+ import android.view.Display;
+ import android.view.Display.Mode;
+ import android.view.KeyEvent;
++import android.view.MotionEvent;
+ import android.view.MenuItem;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -2209,6 +2210,28 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+         return super.dispatchKeyEvent(event);
+     }
+ 
++    static {
++        org.chromium.chrome.browser.content.ContentUtils.setPomeloDevToolsSplit(
++                org.chromium.chrome.browser.pomelo.PomeloFive::dockDevTools);
++    }
++
++    @Override
++    public boolean dispatchTouchEvent(MotionEvent event) {
++        if (org.chromium.chrome.browser.pomelo.PomeloFive.onEdgeSwipe(this, event)) {
++            return true;
++        }
++        return super.dispatchTouchEvent(event);
++    }
++
++    @Override
++    public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
++        if (org.chromium.chrome.browser.pomelo.PomeloFive.onActivityResult(
++                this, requestCode, resultCode)) {
++            return;
++        }
++        super.onActivityResult(requestCode, resultCode, data);
++    }
++
+     @Override
+     public boolean preHandleKeyboardEvent(KeyEvent event) {
+         if (!ChromeFeatureList.isEnabled(ChromeFeatureList.UNIVERSAL_KEYBOARD_HANDLING)) {
+diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java
+index 5403422..f887a88 100644
+--- aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java
++++ bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java
+@@ -40,6 +40,10 @@ public class PomeloMore {
+     static final String KEY_FILTERS = "pomelo_filter_rules";
+     private static boolean sIncognitoUnlocked;
+ 
++    static void markIncognitoUnlocked() {
++        sIncognitoUnlocked = true;
++    }
++
+     private PomeloMore() {}
+ 
+     private static SharedPreferences prefs() {
+@@ -95,10 +99,12 @@ public class PomeloMore {
+         return false;
+     }
+ 
+-    /** @return true when opening Incognito should wait for the PIN dialog. */
++    /** @return true when opening Incognito should wait for the lock. */
+     public static boolean guardIncognito(ChromeActivity activity) {
++        if (sIncognitoUnlocked) return false;
++        if (PomeloFive.guardIncognito(activity)) return true;
+         String pin = prefs().getString(KEY_PIN, "");
+-        if (pin == null || pin.isEmpty() || sIncognitoUnlocked) return false;
++        if (pin == null || pin.isEmpty()) return false;
+         EditText input = new EditText(activity);
+         input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+         new AlertDialog.Builder(activity)
+@@ -191,10 +197,11 @@ public class PomeloMore {
+         Tab other = model.getTabAt(otherIndex);
+         if (current == null || other == null) return;
+         model.mergeTabsToGroup(other.getId(), current.getId());
+-        toast(activity, "Tabs grouped");
++        PomeloFive.nameCurrentGroup(activity, current);
+     }
+ 
+     private static void editIncognitoPin(ChromeActivity activity) {
++        if (PomeloFive.configureIncognitoLock(activity)) return;
+         EditText input = new EditText(activity);
+         input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+         input.setHint("Empty removes the lock");
+diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+index ec57d8d..9ba8054 100644
+--- aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
++++ bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+@@ -94,6 +94,7 @@ public class PomeloTools {
+     public static boolean handleMenuAction(ChromeActivity activity, int id) {
+         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+         if (PomeloMore.handleMenuAction(activity, id)) return true;
++        if (PomeloFive.handleMenuAction(activity, id)) return true;
+         if (id == R.id.pomelo_float_video) {
+             floatVideo(activity);
+             return true;
+@@ -135,6 +136,7 @@ public class PomeloTools {
+         WebContents webContents = tab.getWebContents();
+         if (webContents == null) return;
+         PomeloMore.applyCustomUserAgent(tab);
++        PomeloFive.onPageFinished(tab);
+         String code = enabledUserscriptSource();
+         if (code.isEmpty()) return;
+         runOnPage(webContents, code, null);
+@@ -469,7 +471,7 @@ public class PomeloTools {
+         return tab == null ? null : tab.getWebContents();
+     }
+ 
+-    private static void runOnPage(
++    static void runOnPage(
+             WebContents webContents, String script, @Nullable JavaScriptCallback callback) {
+         RenderFrameHost frame = webContents.getMainFrame();
+         if (frame == null || !frame.isRenderFrameLive()) return;
+diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java bb/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index 30b1a79..f22f41c 100644
+--- aa/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ bb/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -316,6 +316,11 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_tab_group, R.string.menu_pomelo_tab_group));
+         items.add(pomeloItem(R.id.pomelo_incognito_lock, R.string.menu_pomelo_incognito_lock));
+         items.add(pomeloItem(R.id.pomelo_filters, R.string.menu_pomelo_filters));
++        items.add(pomeloItem(R.id.pomelo_easylist, R.string.menu_pomelo_easylist));
++        items.add(pomeloItem(R.id.pomelo_reader_look, R.string.menu_pomelo_reader_look));
++        items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
++        items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
++        items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git aa/chrome/android/java/res/values/ids.xml bb/chrome/android/java/res/values/ids.xml
+index c672230..26ba319 100644
+--- aa/chrome/android/java/res/values/ids.xml
++++ bb/chrome/android/java/res/values/ids.xml
+@@ -54,17 +54,24 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_ad_block" />
+     <item type="id" name="pomelo_customize_menu" />
+     <item type="id" name="pomelo_desktop_site" />
++    <item type="id" name="pomelo_devtools_pane" />
++    <item type="id" name="pomelo_easylist" />
++    <item type="id" name="pomelo_edge_swipe" />
+     <item type="id" name="pomelo_filters" />
+     <item type="id" name="pomelo_float_video" />
+     <item type="id" name="pomelo_force_zoom" />
++    <item type="id" name="pomelo_group_strip" />
+     <item type="id" name="pomelo_incognito_lock" />
+     <item type="id" name="pomelo_media" />
+     <item type="id" name="pomelo_navigate_back" />
+     <item type="id" name="pomelo_navigate_forward" />
+     <item type="id" name="pomelo_notes" />
+     <item type="id" name="pomelo_reader" />
++    <item type="id" name="pomelo_reader_look" />
+     <item type="id" name="pomelo_save_pdf" />
+     <item type="id" name="pomelo_sessions" />
++    <item type="id" name="pomelo_split_root" />
++    <item type="id" name="pomelo_sync_now" />
+     <item type="id" name="pomelo_sync_server" />
+     <item type="id" name="pomelo_tab_group" />
+     <item type="id" name="pomelo_translate" />
+diff --git aa/chrome/browser/android/BUILD.gn bb/chrome/browser/android/BUILD.gn
+index 04ae258..e402f10 100644
+--- aa/chrome/browser/android/BUILD.gn
++++ bb/chrome/browser/android/BUILD.gn
+@@ -726,6 +726,7 @@ if (is_android) {
+       "//chrome/browser/composeplate/android:jni_headers",
+       "//chrome/browser/contextual_search",
+       "//chrome/browser/devtools/android",
++      "//third_party/re2",
+       "//chrome/browser/download/internal/android",
+       "//chrome/browser/facilitated_payments",
+       "//chrome/browser/facilitated_payments/ui/android",
+diff --git aa/chrome/browser/ui/android/strings/android_chrome_strings.grd bb/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index e5bf128..704304b 100644
+--- aa/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ bb/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4569,6 +4569,21 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_FILTERS" desc="Menu item that edits extra ad-filter rules. [CHAR_LIMIT=27]">
+         Filter lists
+       </message>
++      <message name="IDS_MENU_POMELO_EASYLIST" desc="Menu item that downloads EasyList. [CHAR_LIMIT=27]">
++        Download EasyList
++      </message>
++      <message name="IDS_MENU_POMELO_READER_LOOK" desc="Menu item for reader theme, width, and font. [CHAR_LIMIT=27]">
++        Reader look
++      </message>
++      <message name="IDS_MENU_POMELO_SYNC_NOW" desc="Menu item that syncs Pomelo data to another device. [CHAR_LIMIT=27]">
++        Sync now
++      </message>
++      <message name="IDS_MENU_POMELO_GROUP_STRIP" desc="Menu item that shows named tab groups. [CHAR_LIMIT=27]">
++        Group strip
++      </message>
++      <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
++        Edge swipe
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
+diff --git aa/chrome/browser/devtools/android/devtools_window_android.cc bb/chrome/browser/devtools/android/devtools_window_android.cc
+index 601336a..c2753e6 100644
+--- aa/chrome/browser/devtools/android/devtools_window_android.cc
++++ bb/chrome/browser/devtools/android/devtools_window_android.cc
+@@ -14,6 +14,10 @@
+ #include "content/public/browser/devtools_agent_host.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "third_party/jni_zero/jni_zero.h"
++#include "base/android/jni_android.h"
++#include "base/android/jni_string.h"
++// jni_string.h specializes FromJniType<std::string> and must precede this.
++#include "chrome/browser/android/content/jni_headers/ContentUtils_jni.h"
+ 
+ #if BUILDFLAG(ENABLE_DEVTOOLS_FRONTEND)
+ #include "chrome/browser/devtools/devtools_window.h"
+@@ -49,6 +53,11 @@ void ApplyPomeloPhoneViewport(base::WeakPtr<content::WebContents> inspected) {
+   frame->ExecuteJavaScript(
+       uR"JS((()=>{const d=document;if(!d||!d.head)return;if(d.querySelector('meta[name="viewport"][data-pomelo]'))return;const m=d.createElement('meta');m.name='viewport';m.setAttribute('data-pomelo','1');m.content='width=device-width,initial-scale=1,minimum-scale=0.25';d.head.appendChild(m);})())JS",
+       base::NullCallback());
++  if (content::WebContents* page = inspected.get()) {
++    JNIEnv* env = base::android::AttachCurrentThread();
++    Java_ContentUtils_showPomeloDevToolsSplit(
++        env, page->GetJavaWebContents(), frontend->GetJavaWebContents());
++  }
+ }
+ 
+ void SchedulePomeloPhoneViewport(content::WebContents* inspected) {
+diff --git aa/chrome/browser/android/content/content_utils.cc bb/chrome/browser/android/content/content_utils.cc
+index 6f2074f..907ee41 100644
+--- aa/chrome/browser/android/content/content_utils.cc
++++ bb/chrome/browser/android/content/content_utils.cc
+@@ -96,4 +96,10 @@ static std::string JNI_ContentUtils_GetPomeloMediaUrls(JNIEnv* env) {
+   return pomelo::GetMediaUrls();
+ }
+ 
++static std::string JNI_ContentUtils_GetPomeloCosmeticCss(
++    JNIEnv* env,
++    const std::string& host) {
++  return pomelo::CosmeticCssForHost(host);
++}
++
+ DEFINE_JNI(ContentUtils)
+diff --git aa/chrome/browser/android/pomelo/pomelo_request_throttle.h bb/chrome/browser/android/pomelo/pomelo_request_throttle.h
+index 0aad02e..1d4f803 100644
+--- aa/chrome/browser/android/pomelo/pomelo_request_throttle.h
++++ bb/chrome/browser/android/pomelo/pomelo_request_throttle.h
+@@ -24,6 +24,9 @@ std::string GetMediaUrls();
+ // sync service reads the command line. An explicit --sync-url still wins.
+ void ApplySyncUrlSwitch();
+ 
++// CSS for cosmetic filters that apply to |host|, or empty.
++std::string CosmeticCssForHost(std::string_view host);
++
+ std::unique_ptr<blink::URLLoaderThrottle> CreateRequestThrottle();
+ 
+ }  // namespace pomelo
+diff --git aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+index fe44b3f..daaa284 100644
+--- aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc
++++ bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <atomic>
+ #include <deque>
++#include <memory>
+ #include <string>
+ #include <string_view>
+ #include <utility>
+@@ -14,7 +15,11 @@
+ #include "base/android/jni_android.h"
+ #include "base/command_line.h"
+ #include "base/android/jni_string.h"
++#include "base/files/file.h"
++#include "base/files/file_util.h"
+ #include "base/no_destructor.h"
++#include "base/strings/string_number_conversions.h"
++#include "third_party/re2/src/re2/re2.h"
+ // jni_string.h specializes FromJniType<std::string> and must precede this.
+ #include "chrome/browser/android/content/jni_headers/ContentUtils_jni.h"
+ #include "base/strings/string_util.h"
+@@ -63,7 +68,14 @@ constexpr char kBuiltinFilters[] =
+ 
+ struct FilterRule {
+   bool allow = false;
++  bool regex = false;
+   std::string host_suffix;
++  std::unique_ptr<re2::RE2> re;
++};
++
++struct CosmeticRule {
++  std::string domain;
++  std::string selector;
+ };
+ 
+ std::string TrimRule(std::string_view raw) {
+@@ -80,7 +92,42 @@ std::string TrimRule(std::string_view raw) {
+   return std::string(raw.substr(start, end - start));
+ }
+ 
+-void ParseFilters(std::string_view text, std::vector<FilterRule>* rules) {
++bool SelectorIsSafe(std::string_view selector) {
++  return !selector.empty() && selector.find('{') == std::string_view::npos &&
++         selector.find('}') == std::string_view::npos &&
++         selector.find('<') == std::string_view::npos;
++}
++
++void AddCosmetic(std::string domains,
++                 std::string selector,
++                 std::vector<CosmeticRule>* cosmetic) {
++  if (!SelectorIsSafe(selector)) {
++    return;
++  }
++  if (domains.empty()) {
++    cosmetic->push_back(CosmeticRule{std::string(), std::move(selector)});
++    return;
++  }
++  size_t pos = 0;
++  while (pos <= domains.size()) {
++    size_t comma = domains.find(',', pos);
++    std::string domain = TrimRule(domains.substr(
++        pos, comma == std::string::npos ? domains.size() - pos : comma - pos));
++    pos = comma == std::string::npos ? domains.size() + 1 : comma + 1;
++    if (domain.empty() || domain.find('*') != std::string::npos) {
++      continue;
++    }
++    if (domain.starts_with("~")) {
++      continue;
++    }
++    cosmetic->push_back(
++        CosmeticRule{base::ToLowerASCII(domain), selector});
++  }
++}
++
++void ParseFilters(std::string_view text,
++                  std::vector<FilterRule>* rules,
++                  std::vector<CosmeticRule>* cosmetic) {
+   size_t pos = 0;
+   while (pos <= text.size()) {
+     size_t next = text.find('\n', pos);
+@@ -97,10 +144,27 @@ void ParseFilters(std::string_view text, std::vector<FilterRule>* rules) {
+       rule.allow = true;
+       line.erase(0, 2);
+     }
++    size_t cosmetic_at = line.find("##");
++    if (cosmetic_at != std::string::npos) {
++      AddCosmetic(line.substr(0, cosmetic_at), line.substr(cosmetic_at + 2),
++                  cosmetic);
++      continue;
++    }
+     size_t dollar = line.find('$');
+     if (dollar != std::string::npos) {
+       line.resize(dollar);
+     }
++    if (line.size() >= 2 && line.front() == '/' && line.back() == '/') {
++      std::string pattern = line.substr(1, line.size() - 2);
++      auto compiled = std::make_unique<re2::RE2>(pattern);
++      if (!compiled->ok()) {
++        continue;
++      }
++      rule.regex = true;
++      rule.re = std::move(compiled);
++      rules->push_back(std::move(rule));
++      continue;
++    }
+     if (line.starts_with("||")) {
+       line.erase(0, 2);
+     }
+@@ -123,7 +187,9 @@ void ParseFilters(std::string_view text, std::vector<FilterRule>* rules) {
+ struct FilterSet {
+   base::Lock lock;
+   std::string extra;
++  std::string file_stamp;
+   std::vector<FilterRule> rules;
++  std::vector<CosmeticRule> cosmetic;
+ };
+ 
+ FilterSet& filter_set() {
+@@ -140,18 +206,56 @@ bool HostMatchesSuffix(std::string_view host, std::string_view suffix) {
+          host.ends_with(suffix);
+ }
+ 
+-bool FiltersBlock(std::string_view host, std::string_view extra) {
++std::string DownloadedFilterStamp() {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  std::string path = Java_ContentUtils_getPomeloFilterFile(env);
++  if (path.empty()) {
++    return std::string();
++  }
++  base::File::Info info;
++  if (!base::GetFileInfo(base::FilePath(path), &info) || info.is_directory) {
++    return std::string();
++  }
++  return path + ":" + base::NumberToString(info.size) + ":" +
++         base::NumberToString(info.last_modified.ToInternalValue());
++}
++
++void EnsureRulesLocked(FilterSet& set, std::string_view extra) {
++  std::string stamp = DownloadedFilterStamp();
++  if (!set.rules.empty() && set.extra == extra && set.file_stamp == stamp) {
++    return;
++  }
++  set.extra = std::string(extra);
++  set.file_stamp = stamp;
++  set.rules.clear();
++  set.cosmetic.clear();
++  ParseFilters(kBuiltinFilters, &set.rules, &set.cosmetic);
++  ParseFilters(extra, &set.rules, &set.cosmetic);
++  if (!stamp.empty()) {
++    std::string path = stamp.substr(0, stamp.find(':'));
++    std::string file;
++    if (base::ReadFileToStringWithMaxSize(base::FilePath(path), &file,
++                                          8 * 1024 * 1024)) {
++      ParseFilters(file, &set.rules, &set.cosmetic);
++    }
++  }
++}
++
++bool FiltersBlock(const GURL& url, std::string_view extra) {
+   FilterSet& set = filter_set();
+   base::AutoLock guard(set.lock);
+-  if (set.rules.empty() || set.extra != extra) {
+-    set.extra = std::string(extra);
+-    set.rules.clear();
+-    ParseFilters(kBuiltinFilters, &set.rules);
+-    ParseFilters(extra, &set.rules);
+-  }
++  EnsureRulesLocked(set, extra);
++  const std::string spec = url.spec();
++  std::string host = base::ToLowerASCII(url.host());
+   bool block = false;
+   for (const FilterRule& rule : set.rules) {
+-    if (!HostMatchesSuffix(host, rule.host_suffix)) {
++    bool hit = false;
++    if (rule.regex) {
++      hit = rule.re && re2::RE2::PartialMatch(spec, *rule.re);
++    } else if (!rule.host_suffix.empty()) {
++      hit = HostMatchesSuffix(host, rule.host_suffix);
++    }
++    if (!hit) {
+       continue;
+     }
+     if (rule.allow) {
+@@ -162,6 +266,21 @@ bool FiltersBlock(std::string_view host, std::string_view extra) {
+   return block;
+ }
+ 
++std::string CosmeticCssLocked(FilterSet& set, std::string_view host) {
++  std::string css;
++  for (const CosmeticRule& rule : set.cosmetic) {
++    if (!rule.domain.empty() && !HostMatchesSuffix(host, rule.domain)) {
++      continue;
++    }
++    if (!css.empty()) {
++      css.push_back('\n');
++    }
++    css.append(rule.selector);
++    css.append("{display:none!important}");
++  }
++  return css;
++}
++
+ constexpr size_t kMaxMediaUrls = 40;
+ 
+ struct MediaLog {
+@@ -263,7 +382,7 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
+     }
+     std::string extra = Java_ContentUtils_getPomeloFilterRules(
+         base::android::AttachCurrentThread());
+-    if (FiltersBlock(url.host(), extra) && delegate_) {
++    if (FiltersBlock(url, extra) && delegate_) {
+       delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT, "pomelo-adblock");
+     }
+   }
+@@ -298,6 +417,15 @@ std::unique_ptr<blink::URLLoaderThrottle> CreateRequestThrottle() {
+   return std::make_unique<PomeloRequestThrottle>();
+ }
+ 
++std::string CosmeticCssForHost(std::string_view host) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  std::string extra = Java_ContentUtils_getPomeloFilterRules(env);
++  FilterSet& set = filter_set();
++  base::AutoLock guard(set.lock);
++  EnsureRulesLocked(set, extra);
++  return CosmeticCssLocked(set, base::ToLowerASCII(std::string(host)));
++}
++
+ void ApplySyncUrlSwitch() {
+   JNIEnv* env = base::android::AttachCurrentThread();
+   std::string url = Java_ContentUtils_getPomeloSyncUrl(env);
+diff --git aa/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java bb/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
+index 89a764b..8738812 100644
+--- aa/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
++++ bb/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
+@@ -10,6 +10,7 @@ import org.jni_zero.NativeMethods;
+ 
+ import org.chromium.base.ContextUtils;
+ import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
+ import org.chromium.content_public.browser.WebContents;
+ 
+ /** A utility class to expose content functionality. */
+@@ -16,5 +17,15 @@ import org.chromium.content_public.browser.WebContents;
+ @NullMarked
+ public class ContentUtils {
++    /** Installed by the browser UI. This target cannot depend on that UI. */
++    public interface PomeloDevToolsSplit {
++        void dock(WebContents page, WebContents devtools);
++    }
++
++    private static @Nullable PomeloDevToolsSplit sPomeloDevToolsSplit;
++
++    public static void setPomeloDevToolsSplit(PomeloDevToolsSplit split) {
++        sPomeloDevToolsSplit = split;
++    }
+     /**
+      * @return The user agent string of Chrome.
+      */
+@@ -62,6 +63,30 @@ public class ContentUtils {
+         return rules == null ? "" : rules;
+     }
+ 
++    /** Absolute path of a downloaded EasyList-style file, or empty. */
++    @CalledByNative
++    @JniType("std::string")
++    public static String getPomeloFilterFile() {
++        java.io.File file =
++                new java.io.File(
++                        ContextUtils.getApplicationContext().getFilesDir(), "pomelo-easylist.txt");
++        return file.isFile() ? file.getAbsolutePath() : "";
++    }
++
++    /** Hide rules for the current host, built from the network-filter parser. */
++    public static String getPomeloCosmeticCss(String host) {
++        return ContentUtilsJni.get().getPomeloCosmeticCss(host == null ? "" : host);
++    }
++
++    /** Puts the DevTools frontend in a real split beside the page. */
++    @CalledByNative
++    public static void showPomeloDevToolsSplit(WebContents page, WebContents devtools) {
++        PomeloDevToolsSplit split = sPomeloDevToolsSplit;
++        if (split != null) {
++            split.dock(page, devtools);
++        }
++    }
++
+     public static void setPomeloCustomUserAgent(WebContents webContents, String userAgent) {
+         ContentUtilsJni.get().setPomeloCustomUserAgent(webContents, userAgent);
+     }
+@@ -82,5 +101,8 @@ public class ContentUtils {
+ 
+         @JniType("std::string")
+         String getPomeloMediaUrls();
++
++        @JniType("std::string")
++        String getPomeloCosmeticCss(@JniType("std::string") String host);
+     }
+ }
+diff --git ab/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
+new file mode 100644
+index 0000000..e80c76c
+--- /dev/null
++++ bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
+@@ -0,0 +1,839 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.pomelo;
++
++import android.app.Activity;
++import android.app.KeyguardManager;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.graphics.Color;
++import android.security.keystore.KeyGenParameterSpec;
++import android.security.keystore.KeyProperties;
++import android.text.InputType;
++import android.util.Base64;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.ViewParent;
++import android.widget.EditText;
++import android.widget.FrameLayout;
++import android.widget.HorizontalScrollView;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AlertDialog;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.base.ThreadUtils;
++import org.chromium.base.Token;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.content.ContentUtils;
++import org.chromium.chrome.browser.dom_distiller.DomDistillerServiceFactory;
++import org.chromium.chrome.browser.dom_distiller.ReaderModeManager;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tab.TabLaunchType;
++import org.chromium.chrome.browser.tab.TabSelectionType;
++import org.chromium.chrome.browser.tabmodel.TabCreatorUtil;
++import org.chromium.chrome.browser.tabmodel.TabModel;
++import org.chromium.components.dom_distiller.core.DistilledPagePrefs;
++import org.chromium.components.tab_groups.TabGroupColorId;
++import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.dom_distiller.mojom.FontFamily;
++import org.chromium.dom_distiller.mojom.Theme;
++import org.chromium.ui.base.ViewAndroidDelegate;
++import org.chromium.ui.base.WindowAndroid;
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.security.KeyStore;
++import java.security.MessageDigest;
++import java.security.SecureRandom;
++import java.util.List;
++
++import javax.crypto.Cipher;
++import javax.crypto.KeyGenerator;
++import javax.crypto.SecretKey;
++import javax.crypto.spec.GCMParameterSpec;
++import javax.crypto.spec.PBEKeySpec;
++import javax.crypto.spec.SecretKeySpec;
++import javax.crypto.SecretKeyFactory;
++
++/** v5 phone tools: split DevTools, cross-device sync, filters, reader, gestures, groups. */
++@NullMarked
++public class PomeloFive {
++    static final int LOCK_REQUEST = 48101;
++    private static final String EASYLIST_URL = "https://easylist.to/easylist/easylist.txt";
++    private static final String FILTER_FILE = "pomelo-easylist.txt";
++    private static final String KEY_EDGE = "pomelo_edge_swipe";
++    private static final String KEY_VAULT = "pomelo_incognito_vault";
++    private static final String KEY_PIN_HASH = "pomelo_incognito_pin_hash";
++    private static final String KEY_SYNC_PASS = "pomelo_sync_pass_wrapped";
++    private static final String KEYSTORE = "AndroidKeyStore";
++    private static final String LOCK_KEY = "pomelo_incognito_lock";
++    private static final String PASS_KEY = "pomelo_sync_pass";
++    private static final int SWIPE_DP = 72;
++    private static final int EDGE_DP = 28;
++
++    private static float sDownX;
++    private static float sDownY;
++    private static boolean sFromEdge;
++    private static int sEdgeSign;
++    private static @Nullable ChromeActivity sLockActivity;
++
++    private PomeloFive() {}
++
++    private static SharedPreferences prefs() {
++        return ContextUtils.getAppSharedPreferences();
++    }
++
++    public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (id == R.id.pomelo_easylist) {
++            downloadEasyList(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_reader_look) {
++            cycleReaderLook(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_sync_now) {
++            syncNow(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_group_strip) {
++            toggleGroupStrip(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_edge_swipe) {
++            boolean next = !prefs().getBoolean(KEY_EDGE, true);
++            prefs().edit().putBoolean(KEY_EDGE, next).apply();
++            toast(activity, next ? "Edge swipe on" : "Edge swipe off");
++            return true;
++        }
++        return false;
++    }
++
++    public static String filterFilePath() {
++        File file = new File(ContextUtils.getApplicationContext().getFilesDir(), FILTER_FILE);
++        return file.isFile() ? file.getAbsolutePath() : "";
++    }
++
++    public static void onPageFinished(Tab tab) {
++        WebContents webContents = tab.getWebContents();
++        if (webContents == null) return;
++        String css = ContentUtils.getPomeloCosmeticCss(tab.getUrl().getHost());
++        if (!css.isEmpty()) {
++            PomeloTools.runOnPage(
++                    webContents,
++                    "(function(){var s=document.getElementById('pomelo-cosmetic');"
++                            + "if(!s){s=document.createElement('style');s.id='pomelo-cosmetic';"
++                            + "(document.head||document.documentElement).appendChild(s);}"
++                            + "s.textContent="
++                            + JSONObject.quote(css)
++                            + ";})()",
++                    null);
++        }
++        applyReaderWidth(tab);
++    }
++
++    /** @return true when Incognito must wait for the device lock or a hashed PIN. */
++    public static boolean guardIncognito(ChromeActivity activity) {
++        if (prefs().contains(KEY_VAULT)) {
++            KeyguardManager keyguard =
++                    (KeyguardManager) activity.getSystemService(Context.KEYGUARD_SERVICE);
++            if (keyguard != null) {
++                android.content.Intent intent =
++                        keyguard.createConfirmDeviceCredentialIntent(
++                                "Incognito lock", "Confirm this device to open Incognito");
++                if (intent != null) {
++                    sLockActivity = activity;
++                    activity.startActivityForResult(intent, LOCK_REQUEST);
++                    return true;
++                }
++                toast(activity, "Set a screen lock to open Incognito");
++                return true;
++            }
++        }
++        String hash = prefs().getString(KEY_PIN_HASH, "");
++        if (hash == null || hash.isEmpty()) return false;
++        EditText input = new EditText(activity);
++        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
++        new AlertDialog.Builder(activity)
++                .setTitle("Incognito lock")
++                .setView(input)
++                .setPositiveButton(
++                        android.R.string.ok,
++                        (dialog, which) -> {
++                            if (hash.equals(hashPin(input.getText().toString()))) {
++                                PomeloMore.markIncognitoUnlocked();
++                                TabCreatorUtil.launchNtp(activity.getTabCreator(true));
++                            } else {
++                                toast(activity, "Wrong PIN");
++                            }
++                        })
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++        return true;
++    }
++
++    /** Replaces the plaintext PIN dialog with a keystore lock. */
++    public static boolean configureIncognitoLock(ChromeActivity activity) {
++        new AlertDialog.Builder(activity)
++                .setTitle("Incognito lock")
++                .setMessage(
++                        "Use this device's screen lock. A fallback PIN is stored only as a hash.")
++                .setPositiveButton(
++                        "Device lock",
++                        (dialog, which) -> {
++                            if (createLockKey()) {
++                                prefs().edit().remove("pomelo_incognito_pin").apply();
++                                toast(activity, "Incognito uses the device lock");
++                            } else {
++                                askHashedPin(activity);
++                            }
++                        })
++                .setNeutralButton("Hashed PIN", (dialog, which) -> askHashedPin(activity))
++                .setNegativeButton("Remove", (dialog, which) -> clearLock(activity))
++                .show();
++        return true;
++    }
++
++    public static boolean onActivityResult(
++            ChromeActivity activity, int requestCode, int resultCode) {
++        if (requestCode != LOCK_REQUEST) return false;
++        ChromeActivity target = sLockActivity == null ? activity : sLockActivity;
++        sLockActivity = null;
++        if (resultCode == Activity.RESULT_OK && unlockVault()) {
++            PomeloMore.markIncognitoUnlocked();
++            TabCreatorUtil.launchNtp(target.getTabCreator(true));
++        }
++        return true;
++    }
++
++    public static boolean onEdgeSwipe(ChromeActivity activity, MotionEvent event) {
++        if (!prefs().getBoolean(KEY_EDGE, true)) return false;
++        float edge = TypedValue.applyDimension(
++                TypedValue.COMPLEX_UNIT_DIP, EDGE_DP, activity.getResources().getDisplayMetrics());
++        float min = TypedValue.applyDimension(
++                TypedValue.COMPLEX_UNIT_DIP, SWIPE_DP, activity.getResources().getDisplayMetrics());
++        int action = event.getActionMasked();
++        if (action == MotionEvent.ACTION_DOWN) {
++            sDownX = event.getX();
++            sDownY = event.getY();
++            float width = activity.getWindow().getDecorView().getWidth();
++            sFromEdge = sDownX <= edge || sDownX >= width - edge;
++            sEdgeSign = sDownX <= edge ? 1 : -1;
++            return false;
++        }
++        if (!sFromEdge || action != MotionEvent.ACTION_UP) return false;
++        float dx = event.getX() - sDownX;
++        float dy = event.getY() - sDownY;
++        sFromEdge = false;
++        if (Math.abs(dx) < min || Math.abs(dx) < Math.abs(dy) * 1.5f) return false;
++        if (Math.signum(dx) != sEdgeSign) return false;
++        Tab tab = activity.getActivityTab();
++        if (tab == null) return false;
++        if (sEdgeSign > 0 && tab.canGoBack()) {
++            tab.goBack();
++            return true;
++        }
++        if (sEdgeSign < 0 && tab.canGoForward()) {
++            tab.goForward();
++            return true;
++        }
++        return false;
++    }
++
++    public static void dockDevTools(WebContents page, WebContents devtools) {
++        ThreadUtils.postOnUiThread(() -> dockDevToolsOnUi(page, devtools));
++    }
++
++    public static void nameCurrentGroup(ChromeActivity activity, @Nullable Tab tab) {
++        if (tab == null) return;
++        Token group = tab.getTabGroupId();
++        if (group == null) {
++            toast(activity, "Tabs grouped");
++            return;
++        }
++        EditText input = new EditText(activity);
++        input.setSingleLine(true);
++        input.setHint("Group name");
++        new AlertDialog.Builder(activity)
++                .setTitle("Name this group")
++                .setView(input)
++                .setPositiveButton(
++                        android.R.string.ok,
++                        (dialog, which) -> {
++                            String title = input.getText().toString().trim();
++                            TabModel model = activity.getCurrentTabModel();
++                            if (!title.isEmpty()) model.setTabGroupTitle(group, title);
++                            int color = colorFor(title.isEmpty() ? "Group" : title);
++                            model.setTabGroupColor(group, color);
++                            showGroupStrip(activity);
++                        })
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void dockDevToolsOnUi(WebContents page, WebContents devtools) {
++        WindowAndroid window = page.getTopLevelNativeWindow();
++        if (window == null || window.getActivity().get() == null) return;
++        Activity activity = window.getActivity().get();
++        ViewAndroidDelegate delegate = devtools.getViewAndroidDelegate();
++        if (delegate == null) return;
++        View devView = delegate.getContainerView();
++        if (devView == null) return;
++        ViewGroup content = activity.findViewById(android.R.id.content);
++        if (content == null || content.getChildCount() == 0) return;
++        View pageView = content.getChildAt(0);
++        if (isAncestor(devView, pageView) || isAncestor(pageView, devView)) return;
++        LinearLayout split;
++        FrameLayout pane;
++        if (pageView.getId() == R.id.pomelo_split_root && pageView instanceof LinearLayout) {
++            split = (LinearLayout) pageView;
++            pane = split.findViewById(R.id.pomelo_devtools_pane);
++        } else {
++            content.removeView(pageView);
++            split = new LinearLayout(activity);
++            split.setId(R.id.pomelo_split_root);
++            split.setOrientation(LinearLayout.VERTICAL);
++            split.addView(
++                    pageView,
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.2f));
++            pane = new FrameLayout(activity);
++            pane.setId(R.id.pomelo_devtools_pane);
++            pane.setBackgroundColor(Color.BLACK);
++            split.addView(
++                    pane,
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.8f));
++            content.addView(
++                    split,
++                    new ViewGroup.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.MATCH_PARENT));
++        }
++        if (pane == null) return;
++        ViewParent parent = devView.getParent();
++        if (parent instanceof ViewGroup && parent != pane) {
++            ((ViewGroup) parent).removeView(devView);
++        }
++        if (devView.getParent() != pane) {
++            pane.addView(
++                    devView,
++                    new FrameLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.MATCH_PARENT));
++        }
++    }
++
++    private static boolean isAncestor(View maybeChild, View maybeAncestor) {
++        ViewParent parent = maybeChild.getParent();
++        while (parent != null) {
++            if (parent == maybeAncestor) return true;
++            parent = parent.getParent();
++        }
++        return false;
++    }
++
++    private static void cycleReaderLook(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        if (tab == null) return;
++        DistilledPagePrefs prefs =
++                DomDistillerServiceFactory.getForProfile(tab.getProfile()).getDistilledPagePrefs();
++        int theme = prefs.getTheme();
++        int nextTheme = theme == Theme.LIGHT ? Theme.SEPIA : theme == Theme.SEPIA ? Theme.DARK : Theme.LIGHT;
++        prefs.setUserPrefTheme(nextTheme);
++        int font = prefs.getFontFamily();
++        int nextFont =
++                font == FontFamily.SANS_SERIF
++                        ? FontFamily.SERIF
++                        : font == FontFamily.SERIF ? FontFamily.MONOSPACE : FontFamily.SANS_SERIF;
++        prefs.setFontFamily(nextFont);
++        int width = prefs().getInt("pomelo_reader_width", 0);
++        int nextWidth = (width + 1) % 3;
++        prefs().edit().putInt("pomelo_reader_width", nextWidth).apply();
++        ReaderModeManager manager = tab.getUserDataHost().getUserData(ReaderModeManager.class);
++        if (manager != null) manager.activateReaderMode(ReaderModeManager.EntryPoint.APP_MENU);
++        applyReaderWidth(tab);
++        toast(activity, "Reader theme, font, and width updated");
++    }
++
++    private static void applyReaderWidth(Tab tab) {
++        WebContents webContents = tab.getWebContents();
++        if (webContents == null) return;
++        int width = prefs().getInt("pomelo_reader_width", 0);
++        String max = width == 1 ? "28em" : width == 2 ? "46em" : "none";
++        PomeloTools.runOnPage(
++                webContents,
++                "(function(){var s=document.getElementById('pomelo-reader-width');"
++                        + "if(!s){s=document.createElement('style');s.id='pomelo-reader-width';"
++                        + "(document.head||document.documentElement).appendChild(s);}"
++                        + "s.textContent='body,article{max-width:"
++                        + max
++                        + " !important;margin-left:auto !important;margin-right:auto !important;}';})()",
++                null);
++    }
++
++    private static void downloadEasyList(ChromeActivity activity) {
++        toast(activity, "Downloading EasyList");
++        new Thread(
++                        () -> {
++                            HttpURLConnection connection = null;
++                            try {
++                                connection = (HttpURLConnection) new URL(EASYLIST_URL).openConnection();
++                                connection.setConnectTimeout(20000);
++                                connection.setReadTimeout(60000);
++                                connection.setInstanceFollowRedirects(true);
++                                if (connection.getResponseCode() / 100 != 2) {
++                                    post(activity, "EasyList download failed");
++                                    return;
++                                }
++                                File out =
++                                        new File(
++                                                ContextUtils.getApplicationContext().getFilesDir(),
++                                                FILTER_FILE);
++                                try (InputStream in = connection.getInputStream();
++                                        FileOutputStream fos = new FileOutputStream(out)) {
++                                    byte[] buf = new byte[8192];
++                                    int n;
++                                    int total = 0;
++                                    while ((n = in.read(buf)) > 0 && total < 8 * 1024 * 1024) {
++                                        fos.write(buf, 0, n);
++                                        total += n;
++                                    }
++                                }
++                                post(activity, "EasyList saved");
++                            } catch (Exception ex) {
++                                post(activity, "EasyList download failed");
++                            } finally {
++                                if (connection != null) connection.disconnect();
++                            }
++                        })
++                .start();
++    }
++
++    private static void syncNow(ChromeActivity activity) {
++        String url = prefs().getString("pomelo_sync_url", "");
++        if (url == null || url.isEmpty() || "local".equals(url) || !url.startsWith("https://")) {
++            toast(activity, "Set an https sync server first");
++            return;
++        }
++        EditText input = new EditText(activity);
++        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++        input.setHint("Passphrase shared by your devices");
++        String saved = unwrapPassphrase();
++        if (saved != null) input.setText(saved);
++        new AlertDialog.Builder(activity)
++                .setTitle("Sync now")
++                .setMessage("Uploads tabs, notes, sessions, and filters. No Google account.")
++                .setView(input)
++                .setPositiveButton(
++                        "Upload",
++                        (d, w) -> {
++                            String pass = input.getText().toString();
++                            if (pass.length() < 4) {
++                                toast(activity, "Passphrase is too short");
++                                return;
++                            }
++                            wrapPassphrase(pass);
++                            try {
++                                exchange(activity, url, pass, snapshot(activity).toString(), true);
++                            } catch (Exception ex) {
++                                toast(activity, "Sync failed");
++                            }
++                        })
++                .setNeutralButton(
++                        "Download",
++                        (d, w) -> {
++                            String pass = input.getText().toString();
++                            if (pass.length() < 4) {
++                                toast(activity, "Passphrase is too short");
++                                return;
++                            }
++                            wrapPassphrase(pass);
++                            exchange(activity, url, pass, "", false);
++                        })
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void exchange(
++            ChromeActivity activity, String url, String pass, String payload, boolean upload) {
++        new Thread(
++                        () -> {
++                            HttpURLConnection connection = null;
++                            try {
++                                connection = (HttpURLConnection) new URL(url).openConnection();
++                                connection.setConnectTimeout(20000);
++                                connection.setReadTimeout(60000);
++                                if (upload) {
++                                    byte[] body = encrypt(payload, pass);
++                                    connection.setRequestMethod("PUT");
++                                    connection.setDoOutput(true);
++                                    connection.getOutputStream().write(body);
++                                } else {
++                                    connection.setRequestMethod("GET");
++                                }
++                                int code = connection.getResponseCode();
++                                if (code / 100 != 2) {
++                                    post(activity, "Sync failed (" + code + ")");
++                                    return;
++                                }
++                                if (!upload) {
++                                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
++                                    try (InputStream in = connection.getInputStream()) {
++                                        byte[] buf = new byte[8192];
++                                        int n;
++                                        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
++                                    }
++                                    String json = decrypt(bos.toByteArray(), pass);
++                                    applySnapshot(activity, new JSONObject(json));
++                                    post(activity, "Sync downloaded");
++                                } else {
++                                    post(activity, "Sync uploaded");
++                                }
++                            } catch (Exception ex) {
++                                post(activity, "Sync failed");
++                            } finally {
++                                if (connection != null) connection.disconnect();
++                            }
++                        })
++                .start();
++    }
++
++    private static JSONObject snapshot(ChromeActivity activity) throws Exception {
++        JSONObject root = new JSONObject();
++        root.put("notes", prefs().getString("pomelo_notes", ""));
++        root.put("sessions", prefs().getString("pomelo_sessions", "[]"));
++        root.put("filters", prefs().getString("pomelo_filter_rules", ""));
++        JSONArray tabs = new JSONArray();
++        TabModel model = activity.getCurrentTabModel();
++        for (int i = 0; i < model.getCount(); i++) {
++            Tab tab = model.getTabAt(i);
++            if (tab != null) tabs.put(tab.getUrl().getSpec());
++        }
++        root.put("tabs", tabs);
++        JSONArray groups = new JSONArray();
++        for (Token id : model.getAllTabGroupIds()) {
++            JSONObject group = new JSONObject();
++            group.put("title", model.getTabGroupTitle(id));
++            group.put("color", model.getTabGroupColor(id));
++            JSONArray urls = new JSONArray();
++            for (Tab tab : model.getTabsInGroup(id)) {
++                if (tab != null) urls.put(tab.getUrl().getSpec());
++            }
++            group.put("urls", urls);
++            groups.put(group);
++        }
++        root.put("groups", groups);
++        return root;
++    }
++
++    private static void applySnapshot(ChromeActivity activity, JSONObject root) {
++        ThreadUtils.postOnUiThread(
++                () -> {
++                    prefs().edit()
++                            .putString("pomelo_notes", root.optString("notes", ""))
++                            .putString("pomelo_sessions", root.optString("sessions", "[]"))
++                            .putString("pomelo_filter_rules", root.optString("filters", ""))
++                            .apply();
++                    TabModel model = activity.getCurrentTabModel();
++                    JSONArray tabs = root.optJSONArray("tabs");
++                    if (tabs != null) {
++                        for (int i = 0; i < tabs.length(); i++) {
++                            String spec = tabs.optString(i, "");
++                            if (spec.startsWith("http://") || spec.startsWith("https://")) {
++                                activity.getTabCreator(false)
++                                        .launchUrl(spec, TabLaunchType.FROM_CHROME_UI);
++                            }
++                        }
++                    }
++                    toast(activity, "Synced " + model.getCount() + " open tabs here");
++                });
++    }
++
++    private static void toggleGroupStrip(ChromeActivity activity) {
++        ViewGroup content = activity.findViewById(android.R.id.content);
++        if (content == null) return;
++        View existing = content.findViewById(R.id.pomelo_group_strip);
++        if (existing != null) {
++            ((ViewGroup) existing.getParent()).removeView(existing);
++            return;
++        }
++        showGroupStrip(activity);
++    }
++
++    private static void showGroupStrip(ChromeActivity activity) {
++        ViewGroup content = activity.findViewById(android.R.id.content);
++        if (content == null) return;
++        View old = content.findViewById(R.id.pomelo_group_strip);
++        if (old != null) ((ViewGroup) old.getParent()).removeView(old);
++        TabModel model = activity.getCurrentTabModel();
++        HorizontalScrollView scroll = new HorizontalScrollView(activity);
++        scroll.setId(R.id.pomelo_group_strip);
++        LinearLayout row = new LinearLayout(activity);
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        for (Token id : model.getAllTabGroupIds()) {
++            String title = model.getTabGroupTitle(id);
++            if (title == null || title.isEmpty()) title = "Group";
++            TextView chip = new TextView(activity);
++            chip.setText(title);
++            chip.setTextColor(Color.WHITE);
++            chip.setPadding(28, 16, 28, 16);
++            chip.setGravity(Gravity.CENTER);
++                    int color =
++                            TabGroupColorPickerUtils.getTabGroupColorPickerItemColor(
++                                    activity,
++                                    model.getTabGroupColorWithFallback(id),
++                                    model.isIncognitoBranded());
++            chip.setBackgroundColor(color);
++            LinearLayout.LayoutParams params =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++            params.setMargins(8, 8, 8, 8);
++            Token groupId = id;
++            chip.setOnClickListener(
++                    v -> {
++                        List<Tab> tabs = model.getTabsInGroup(groupId);
++                        if (!tabs.isEmpty() && tabs.get(0) != null) {
++                            model.setIndex(
++                                    model.indexOf(tabs.get(0)), TabSelectionType.FROM_USER);
++                        }
++                    });
++            row.addView(chip, params);
++        }
++        if (row.getChildCount() == 0) {
++            toast(activity, "No tab groups yet");
++            return;
++        }
++        scroll.addView(row);
++        content.addView(
++                scroll,
++                0,
++                new ViewGroup.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++    }
++
++    private static int colorFor(String title) {
++        int[] colors = {
++            TabGroupColorId.BLUE,
++            TabGroupColorId.RED,
++            TabGroupColorId.YELLOW,
++            TabGroupColorId.GREEN,
++            TabGroupColorId.PINK,
++            TabGroupColorId.PURPLE,
++            TabGroupColorId.CYAN,
++            TabGroupColorId.ORANGE
++        };
++        return colors[Math.floorMod(title.hashCode(), colors.length)];
++    }
++
++    private static boolean createLockKey() {
++        try {
++            KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
++            generator.init(
++                    new KeyGenParameterSpec.Builder(
++                                    LOCK_KEY, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
++                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
++                            .setUserAuthenticationRequired(false)
++                            .build());
++            SecretKey key = generator.generateKey();
++            byte[] token = new byte[32];
++            new SecureRandom().nextBytes(token);
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.ENCRYPT_MODE, key);
++            byte[] cipherText = cipher.doFinal(token);
++            byte[] iv = cipher.getIV();
++            byte[] packed = new byte[iv.length + cipherText.length];
++            System.arraycopy(iv, 0, packed, 0, iv.length);
++            System.arraycopy(cipherText, 0, packed, iv.length, cipherText.length);
++            prefs().edit().putString(KEY_VAULT, Base64.encodeToString(packed, Base64.NO_WRAP)).apply();
++            return true;
++        } catch (Exception ex) {
++            return false;
++        }
++    }
++
++    private static boolean unlockVault() {
++        try {
++            String packed64 = prefs().getString(KEY_VAULT, "");
++            if (packed64 == null || packed64.isEmpty()) return false;
++            byte[] packed = Base64.decode(packed64, Base64.NO_WRAP);
++            if (packed.length < 13) return false;
++            byte[] iv = new byte[12];
++            System.arraycopy(packed, 0, iv, 0, 12);
++            byte[] cipherText = new byte[packed.length - 12];
++            System.arraycopy(packed, 12, cipherText, 0, cipherText.length);
++            KeyStore store = KeyStore.getInstance(KEYSTORE);
++            store.load(null);
++            SecretKey key = (SecretKey) store.getKey(LOCK_KEY, null);
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
++            cipher.doFinal(cipherText);
++            return true;
++        } catch (Exception ex) {
++            return false;
++        }
++    }
++
++    private static void askHashedPin(ChromeActivity activity) {
++        EditText input = new EditText(activity);
++        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
++        new AlertDialog.Builder(activity)
++                .setTitle("Incognito PIN")
++                .setView(input)
++                .setPositiveButton(
++                        android.R.string.ok,
++                        (d, w) -> {
++                            String pin = input.getText().toString().trim();
++                            if (pin.isEmpty()) {
++                                clearLock(activity);
++                                return;
++                            }
++                            prefs().edit()
++                                    .putString(KEY_PIN_HASH, hashPin(pin))
++                                    .remove("pomelo_incognito_pin")
++                                    .apply();
++                            toast(activity, "PIN stored as a hash");
++                        })
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void clearLock(ChromeActivity activity) {
++        prefs().edit()
++                .remove(KEY_VAULT)
++                .remove(KEY_PIN_HASH)
++                .remove("pomelo_incognito_pin")
++                .apply();
++        try {
++            KeyStore store = KeyStore.getInstance(KEYSTORE);
++            store.load(null);
++            store.deleteEntry(LOCK_KEY);
++        } catch (Exception ignored) {
++        }
++        toast(activity, "Incognito lock removed");
++    }
++
++    private static String hashPin(String pin) {
++        try {
++            MessageDigest digest = MessageDigest.getInstance("SHA-256");
++            byte[] hashed = digest.digest(("pomelo-incognito:" + pin).getBytes(StandardCharsets.UTF_8));
++            return Base64.encodeToString(hashed, Base64.NO_WRAP);
++        } catch (Exception ex) {
++            return "";
++        }
++    }
++
++    private static void wrapPassphrase(String pass) {
++        try {
++            SecretKey key = passKey();
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.ENCRYPT_MODE, key);
++            byte[] cipherText = cipher.doFinal(pass.getBytes(StandardCharsets.UTF_8));
++            byte[] iv = cipher.getIV();
++            byte[] packed = new byte[iv.length + cipherText.length];
++            System.arraycopy(iv, 0, packed, 0, iv.length);
++            System.arraycopy(cipherText, 0, packed, iv.length, cipherText.length);
++            prefs().edit().putString(KEY_SYNC_PASS, Base64.encodeToString(packed, Base64.NO_WRAP)).apply();
++        } catch (Exception ignored) {
++        }
++    }
++
++    private static @Nullable String unwrapPassphrase() {
++        try {
++            String packed64 = prefs().getString(KEY_SYNC_PASS, "");
++            if (packed64 == null || packed64.isEmpty()) return null;
++            byte[] packed = Base64.decode(packed64, Base64.NO_WRAP);
++            byte[] iv = new byte[12];
++            System.arraycopy(packed, 0, iv, 0, 12);
++            byte[] cipherText = new byte[packed.length - 12];
++            System.arraycopy(packed, 12, cipherText, 0, cipherText.length);
++            KeyStore store = KeyStore.getInstance(KEYSTORE);
++            store.load(null);
++            SecretKey key = (SecretKey) store.getKey(PASS_KEY, null);
++            if (key == null) return null;
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
++            return new String(cipher.doFinal(cipherText), StandardCharsets.UTF_8);
++        } catch (Exception ex) {
++            return null;
++        }
++    }
++
++    private static SecretKey passKey() throws Exception {
++        KeyStore store = KeyStore.getInstance(KEYSTORE);
++        store.load(null);
++        SecretKey existing = (SecretKey) store.getKey(PASS_KEY, null);
++        if (existing != null) return existing;
++        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
++        generator.init(
++                new KeyGenParameterSpec.Builder(
++                                PASS_KEY, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
++                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
++                        .build());
++        return generator.generateKey();
++    }
++
++    private static byte[] encrypt(String plain, String pass) throws Exception {
++        byte[] salt = new byte[16];
++        byte[] iv = new byte[12];
++        SecureRandom random = new SecureRandom();
++        random.nextBytes(salt);
++        random.nextBytes(iv);
++        SecretKey key = derive(pass, salt);
++        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++        cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
++        byte[] cipherText = cipher.doFinal(plain.getBytes(StandardCharsets.UTF_8));
++        byte[] out = new byte[salt.length + iv.length + cipherText.length];
++        System.arraycopy(salt, 0, out, 0, salt.length);
++        System.arraycopy(iv, 0, out, salt.length, iv.length);
++        System.arraycopy(cipherText, 0, out, salt.length + iv.length, cipherText.length);
++        return out;
++    }
++
++    private static String decrypt(byte[] packed, String pass) throws Exception {
++        byte[] salt = new byte[16];
++        byte[] iv = new byte[12];
++        System.arraycopy(packed, 0, salt, 0, 16);
++        System.arraycopy(packed, 16, iv, 0, 12);
++        byte[] cipherText = new byte[packed.length - 28];
++        System.arraycopy(packed, 28, cipherText, 0, cipherText.length);
++        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++        cipher.init(Cipher.DECRYPT_MODE, derive(pass, salt), new GCMParameterSpec(128, iv));
++        return new String(cipher.doFinal(cipherText), StandardCharsets.UTF_8);
++    }
++
++    private static SecretKey derive(String pass, byte[] salt) throws Exception {
++        PBEKeySpec spec = new PBEKeySpec(pass.toCharArray(), salt, 12000, 256);
++        byte[] key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
++        return new SecretKeySpec(key, "AES");
++    }
++
++    private static void post(ChromeActivity activity, String message) {
++        ThreadUtils.postOnUiThread(() -> toast(activity, message));
++    }
++
++    private static void toast(ChromeActivity activity, String message) {
++        Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
++    }
++}
