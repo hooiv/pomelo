@@ -37,10 +37,15 @@ index b28a7a8..1a61b1e 100644
  import android.view.MenuItem;
  import android.view.View;
  import android.view.ViewGroup;
-@@ -2209,6 +2210,23 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+@@ -2209,6 +2210,28 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
          return super.dispatchKeyEvent(event);
      }
  
++    static {
++        org.chromium.chrome.browser.content.ContentUtils.setPomeloDevToolsSplit(
++                org.chromium.chrome.browser.pomelo.PomeloFive::dockDevTools);
++    }
++
 +    @Override
 +    public boolean dispatchTouchEvent(MotionEvent event) {
 +        if (org.chromium.chrome.browser.pomelo.PomeloFive.onEdgeSwipe(this, event)) {
@@ -50,7 +55,7 @@ index b28a7a8..1a61b1e 100644
 +    }
 +
 +    @Override
-+    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
++    public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
 +        if (org.chromium.chrome.browser.pomelo.PomeloFive.onActivityResult(
 +                this, requestCode, resultCode)) {
 +            return;
@@ -513,11 +518,27 @@ index 89a764b..8738812 100644
  
  import org.chromium.base.ContextUtils;
  import org.chromium.build.annotations.NullMarked;
-+import org.chromium.chrome.browser.pomelo.PomeloFive;
++import org.chromium.build.annotations.Nullable;
  import org.chromium.content_public.browser.WebContents;
  
  /** A utility class to expose content functionality. */
-@@ -62,6 +63,24 @@ public class ContentUtils {
+@@ -16,5 +17,15 @@ import org.chromium.content_public.browser.WebContents;
+ @NullMarked
+ public class ContentUtils {
++    /** Installed by the browser UI. This target cannot depend on that UI. */
++    public interface PomeloDevToolsSplit {
++        void dock(WebContents page, WebContents devtools);
++    }
++
++    private static @Nullable PomeloDevToolsSplit sPomeloDevToolsSplit;
++
++    public static void setPomeloDevToolsSplit(PomeloDevToolsSplit split) {
++        sPomeloDevToolsSplit = split;
++    }
+     /**
+      * @return The user agent string of Chrome.
+      */
+@@ -62,6 +63,30 @@ public class ContentUtils {
          return rules == null ? "" : rules;
      }
  
@@ -525,7 +546,10 @@ index 89a764b..8738812 100644
 +    @CalledByNative
 +    @JniType("std::string")
 +    public static String getPomeloFilterFile() {
-+        return PomeloFive.filterFilePath();
++        java.io.File file =
++                new java.io.File(
++                        ContextUtils.getApplicationContext().getFilesDir(), "pomelo-easylist.txt");
++        return file.isFile() ? file.getAbsolutePath() : "";
 +    }
 +
 +    /** Hide rules for the current host, built from the network-filter parser. */
@@ -536,7 +560,10 @@ index 89a764b..8738812 100644
 +    /** Puts the DevTools frontend in a real split beside the page. */
 +    @CalledByNative
 +    public static void showPomeloDevToolsSplit(WebContents page, WebContents devtools) {
-+        PomeloFive.dockDevTools(page, devtools);
++        PomeloDevToolsSplit split = sPomeloDevToolsSplit;
++        if (split != null) {
++            split.dock(page, devtools);
++        }
 +    }
 +
      public static void setPomeloCustomUserAgent(WebContents webContents, String userAgent) {
