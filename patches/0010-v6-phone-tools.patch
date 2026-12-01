@@ -86,7 +86,7 @@ index e80c76c..558a368 100644
 +                + "var min=rest.match(/^:min-text-length\\((\\d+)\\)/);if(min){var n=+min[1];nodes=nodes.filter(function(el){return textOf(el).length>=n;});}"
 +                + "var up=rest.match(/:upward\\((\\d+)\\)/);if(up){var steps=+up[1];nodes=nodes.map(function(el){var p=el;for(var i=0;i<steps&&p&&p.parentElement;i++)p=p.parentElement;return p;});}"
 +                + "var xp=rest.match(/^:xpath\\((.*)\\)$/);if(xp){var found=[];try{var snap=document.evaluate(xp[1],document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);for(var i=0;i<snap.snapshotLength;i++)found.push(snap.snapshotItem(i));}catch(e){}return found;}"
-+                + "return nodes.filter(Boolean);}"}
++                + "return nodes.filter(Boolean);}"
 +                + "function apply(){lines.forEach(function(line){if(!line)return;var style=line.match(/:style\\(([^)]*)\\)\\s*$/);var remove=/ :remove\\(\\)\\s*$/.test(' '+line)||/:remove\\(\\)\\s*$/.test(line);"
 +                + "var sel=line.replace(/:style\\([^)]*\\)\\s*$/,'').replace(/:remove\\(\\)\\s*$/,'');"
 +                + "roots(sel).forEach(function(el){if(style){style[1].split(';').forEach(function(part){var kv=part.split(':');if(kv.length===2&&!/[<>{}]/.test(kv[0]+kv[1]))el.style.setProperty(kv[0].trim(),kv[1].trim());});}"
