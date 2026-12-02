@@ -432,7 +432,7 @@ index 907ee41..a70c205 100644
 +              : nullptr;
 +  if (!service) {
 +    Java_ContentUtils_onHistoryCollected(
-+        env, jni_zero::ConvertUTF8ToJavaString(env, ""));
++        env, base::android::ConvertUTF8ToJavaString(env, ""));
 +    return;
 +  }
 +  history::QueryOptions options;
@@ -450,7 +450,7 @@ index 907ee41..a70c205 100644
 +        }
 +        JNIEnv* history_env = base::android::AttachCurrentThread();
 +        Java_ContentUtils_onHistoryCollected(
-+            history_env, jni_zero::ConvertUTF8ToJavaString(history_env, urls));
++            history_env, base::android::ConvertUTF8ToJavaString(history_env, urls));
 +      }),
 +      &PomeloHistoryTracker());
 +}
