@@ -395,7 +395,7 @@ index 907ee41..a70c205 100644
  #include "third_party/blink/public/common/features.h"
  #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
  
-@@ -102,4 +115,83 @@ static std::string JNI_ContentUtils_GetPomeloCosmeticCss(
+@@ -102,4 +115,85 @@ static std::string JNI_ContentUtils_GetPomeloCosmeticCss(
    return pomelo::CosmeticCssForHost(host);
  }
  
@@ -431,7 +431,8 @@ index 907ee41..a70c205 100644
 +                    profile, ServiceAccessType::EXPLICIT_ACCESS)
 +              : nullptr;
 +  if (!service) {
-+    Java_ContentUtils_onHistoryCollected(env, std::string());
++    Java_ContentUtils_onHistoryCollected(
++        env, jni_zero::ConvertUTF8ToJavaString(env, ""));
 +    return;
 +  }
 +  history::QueryOptions options;
@@ -447,8 +448,9 @@ index 907ee41..a70c205 100644
 +          }
 +          urls.append(results[i].url().spec());
 +        }
++        JNIEnv* history_env = base::android::AttachCurrentThread();
 +        Java_ContentUtils_onHistoryCollected(
-+            base::android::AttachCurrentThread(), urls);
++            history_env, jni_zero::ConvertUTF8ToJavaString(history_env, urls));
 +      }),
 +      &PomeloHistoryTracker());
 +}
@@ -655,9 +657,9 @@ index 3fa1ce5..a7a309b 100644
 +    private static @Nullable Callback<String> sHistoryCallback;
 +
 +    /** Reads Chromium history off the UI thread and delivers newline-separated URLs. */
-+    public static void collectHistory(long nativeBrowserContextPointer, Callback<String> callback) {
++    public static void collectHistory(long profilePointer, Callback<String> callback) {
 +        sHistoryCallback = callback;
-+        ContentUtilsJni.get().collectHistory(nativeBrowserContextPointer);
++        ContentUtilsJni.get().collectHistory(profilePointer);
 +    }
 +
 +    @CalledByNative
@@ -669,14 +671,14 @@ index 3fa1ce5..a7a309b 100644
 +        }
 +    }
 +
-+    public static void importHistory(long nativeBrowserContextPointer, String urls) {
-+        ContentUtilsJni.get().importHistory(nativeBrowserContextPointer, urls == null ? "" : urls);
++    public static void importHistory(long profilePointer, String urls) {
++        ContentUtilsJni.get().importHistory(profilePointer, urls == null ? "" : urls);
 +    }
 +
      /** Puts the DevTools frontend in a real split beside the page. */
      @CalledByNative
      public static void showPomeloDevToolsSplit(WebContents page, WebContents devtools) {
-@@ -120,5 +150,16 @@ public class ContentUtils {
+@@ -120,5 +150,15 @@ public class ContentUtils {
  
          @JniType("std::string")
          String getPomeloCosmeticCss(@JniType("std::string") String host);
@@ -687,9 +689,8 @@ index 3fa1ce5..a7a309b 100644
 +        @JniType("std::string")
 +        String getPomeloScriptlets(@JniType("std::string") String host);
 +
-+        void collectHistory(long nativeBrowserContextPointer);
++        void collectHistory(long profilePointer);
 +
-+        void importHistory(
-+                long nativeBrowserContextPointer, @JniType("std::string") String urls);
++        void importHistory(long profilePointer, @JniType("std::string") String urls);
      }
  }
