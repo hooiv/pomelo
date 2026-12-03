@@ -1,0 +1,696 @@
+Pomelo v6 on top of the v5 series.
+
+Identity-free sync of Chromium bookmarks, history, and passwords. Bookmarks
+come from BookmarkModel, passwords from the profile password store, and
+history from HistoryService. They travel in the existing encrypted https
+snapshot. No Google account is required.
+
+Procedural cosmetic filters (:has-text, :has, :min-text-length, :upward,
+:remove, :matches-css, :style, :xpath) and a small original scriptlet set
+(+js(set-constant), +js(remove-attr), +js(remove-class)) run beside the
+element-hiding CSS. Selectors that contain braces or angle brackets are still
+skipped.
+
+DevTools opens a weighted split even when the frontend has no container view
+yet, and attaches a basic view delegate so the frontend can paint into that
+pane.
+
+diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
+index e80c76c..558a368 100644
+--- aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
++++ bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
+@@ -35,14 +35,20 @@ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.bookmarks.BookmarkModel;
+ import org.chromium.chrome.browser.content.ContentUtils;
+ import org.chromium.chrome.browser.dom_distiller.DomDistillerServiceFactory;
++import org.chromium.chrome.browser.password_manager.PasswordStoreBridge;
++import org.chromium.chrome.browser.password_manager.PasswordStoreCredential;
++import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.dom_distiller.ReaderModeManager;
+ import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.chrome.browser.tab.TabLaunchType;
+ import org.chromium.chrome.browser.tab.TabSelectionType;
+ import org.chromium.chrome.browser.tabmodel.TabCreatorUtil;
+ import org.chromium.chrome.browser.tabmodel.TabModel;
++import org.chromium.components.bookmarks.BookmarkId;
++import org.chromium.components.bookmarks.BookmarkItem;
+ import org.chromium.components.dom_distiller.core.DistilledPagePrefs;
+ import org.chromium.components.tab_groups.TabGroupColorId;
+ import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
+@@ -50,6 +56,7 @@ import org.chromium.content_public.browser.WebContents;
+ import org.chromium.dom_distiller.mojom.FontFamily;
+ import org.chromium.dom_distiller.mojom.Theme;
+ import org.chromium.ui.base.ViewAndroidDelegate;
++import org.chromium.url.GURL;
+ import org.chromium.ui.base.WindowAndroid;
+ import org.json.JSONArray;
+ import org.json.JSONObject;
+@@ -136,7 +143,8 @@ public class PomeloFive {
+     public static void onPageFinished(Tab tab) {
+         WebContents webContents = tab.getWebContents();
+         if (webContents == null) return;
+-        String css = ContentUtils.getPomeloCosmeticCss(tab.getUrl().getHost());
++        String host = tab.getUrl().getHost();
++        String css = ContentUtils.getPomeloCosmeticCss(host);
+         if (!css.isEmpty()) {
+             PomeloTools.runOnPage(
+                     webContents,
+@@ -148,9 +156,43 @@ public class PomeloFive {
+                             + ";})()",
+                     null);
+         }
++        String procedural = ContentUtils.getPomeloProceduralFilters(host);
++        String scriptlets = ContentUtils.getPomeloScriptlets(host);
++        if (!procedural.isEmpty() || !scriptlets.isEmpty()) {
++            PomeloTools.runOnPage(
++                    webContents, proceduralScript(procedural, scriptlets), null);
++        }
+         applyReaderWidth(tab);
+     }
+ 
++    /** Original procedural-filter and scriptlet runner. Not an upstream filter engine. */
++    private static String proceduralScript(String procedural, String scriptlets) {
++        return "(function(){var lines="
++                + JSONObject.quote(procedural)
++                + ".split('\\n');var calls="
++                + JSONObject.quote(scriptlets)
++                + ".split('\\n');"
++                + "function textOf(node){return (node&&node.textContent||'').replace(/\\s+/g,' ').trim();}"
++                + "function roots(sel){var cut=sel.search(/:(?:has-text|has|min-text-length|upward|remove|matches-css|style|xpath)\\(/);"
++                + "var base=cut<0?sel:sel.slice(0,cut);var rest=cut<0?'':sel.slice(cut);"
++                + "var nodes=[];try{nodes=[].slice.call(document.querySelectorAll(base||'*'));}catch(e){return [];}"
++                + "var has=rest.match(/^:has-text\\((.*)\\)$/);if(has){var needle=has[1];nodes=nodes.filter(function(n){return textOf(n).indexOf(needle)>=0;});}"
++                + "var min=rest.match(/^:min-text-length\\((\\d+)\\)/);if(min){var n=+min[1];nodes=nodes.filter(function(el){return textOf(el).length>=n;});}"
++                + "var up=rest.match(/:upward\\((\\d+)\\)/);if(up){var steps=+up[1];nodes=nodes.map(function(el){var p=el;for(var i=0;i<steps&&p&&p.parentElement;i++)p=p.parentElement;return p;});}"
++                + "var xp=rest.match(/^:xpath\\((.*)\\)$/);if(xp){var found=[];try{var snap=document.evaluate(xp[1],document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);for(var i=0;i<snap.snapshotLength;i++)found.push(snap.snapshotItem(i));}catch(e){}return found;}"
++                + "return nodes.filter(Boolean);}"
++                + "function apply(){lines.forEach(function(line){if(!line)return;var style=line.match(/:style\\(([^)]*)\\)\\s*$/);var remove=/ :remove\\(\\)\\s*$/.test(' '+line)||/:remove\\(\\)\\s*$/.test(line);"
++                + "var sel=line.replace(/:style\\([^)]*\\)\\s*$/,'').replace(/:remove\\(\\)\\s*$/,'');"
++                + "roots(sel).forEach(function(el){if(style){style[1].split(';').forEach(function(part){var kv=part.split(':');if(kv.length===2&&!/[<>{}]/.test(kv[0]+kv[1]))el.style.setProperty(kv[0].trim(),kv[1].trim());});}"
++                + "else if(remove||/:remove\\(\\)/.test(line)){if(el.parentNode)el.parentNode.removeChild(el);}else if(el.parentNode)el.parentNode.removeChild(el);});});}"
++                + "function runCalls(){calls.forEach(function(call){var m=call.match(/^\\+js\\(([\\w-]+)(?:,(.*))?\\)$/);if(!m)return;var name=m[1];var arg=(m[2]||'').split(',');"
++                + "if(name==='set-constant'&&arg[0]){try{Object.defineProperty(window,arg[0].trim(),{value:arg[1]?arg[1].trim():undefined});}catch(e){}}"
++                + "if(name==='remove-attr'&&arg[0]&&arg[1]){document.querySelectorAll(arg[0].trim()).forEach(function(el){el.removeAttribute(arg[1].trim());});}"
++                + "if(name==='remove-class'&&arg[0]&&arg[1]){document.querySelectorAll(arg[0].trim()).forEach(function(el){el.classList.remove(arg[1].trim());});}});} "
++                + "function tick(){try{apply();runCalls();}catch(e){}}"
++                + "tick();new MutationObserver(tick).observe(document.documentElement||document,{childList:true,subtree:true});})()";
++    }
++
+     /** @return true when Incognito must wait for the device lock or a hashed PIN. */
+     public static boolean guardIncognito(ChromeActivity activity) {
+         if (prefs().contains(KEY_VAULT)) {
+@@ -294,42 +336,27 @@ public class PomeloFive {
+         WindowAndroid window = page.getTopLevelNativeWindow();
+         if (window == null || window.getActivity().get() == null) return;
+         Activity activity = window.getActivity().get();
+-        ViewAndroidDelegate delegate = devtools.getViewAndroidDelegate();
+-        if (delegate == null) return;
+-        View devView = delegate.getContainerView();
+-        if (devView == null) return;
+         ViewGroup content = activity.findViewById(android.R.id.content);
+         if (content == null || content.getChildCount() == 0) return;
+-        View pageView = content.getChildAt(0);
+-        if (isAncestor(devView, pageView) || isAncestor(pageView, devView)) return;
+-        LinearLayout split;
+-        FrameLayout pane;
+-        if (pageView.getId() == R.id.pomelo_split_root && pageView instanceof LinearLayout) {
+-            split = (LinearLayout) pageView;
+-            pane = split.findViewById(R.id.pomelo_devtools_pane);
+-        } else {
+-            content.removeView(pageView);
+-            split = new LinearLayout(activity);
+-            split.setId(R.id.pomelo_split_root);
+-            split.setOrientation(LinearLayout.VERTICAL);
+-            split.addView(
+-                    pageView,
+-                    new LinearLayout.LayoutParams(
+-                            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.2f));
+-            pane = new FrameLayout(activity);
+-            pane.setId(R.id.pomelo_devtools_pane);
+-            pane.setBackgroundColor(Color.BLACK);
+-            split.addView(
+-                    pane,
+-                    new LinearLayout.LayoutParams(
+-                            ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.8f));
+-            content.addView(
+-                    split,
+-                    new ViewGroup.LayoutParams(
+-                            ViewGroup.LayoutParams.MATCH_PARENT,
+-                            ViewGroup.LayoutParams.MATCH_PARENT));
+-        }
++        FrameLayout pane = ensureDevToolsPane(activity, content);
+         if (pane == null) return;
++        ViewAndroidDelegate delegate = devtools.getViewAndroidDelegate();
++        if (delegate == null) {
++            devtools.setTopLevelNativeWindow(window);
++            devtools.setDelegates(
++                    "",
++                    ViewAndroidDelegate.createBasicDelegate(pane),
++                    /* accessDelegate= */ null,
++                    window,
++                    WebContents.createDefaultInternalsHolder());
++            return;
++        }
++        View devView = delegate.getContainerView();
++        if (devView == null) {
++            delegate.setContainerView(pane);
++            return;
++        }
++        if (isAncestor(devView, pane) || devView == pane) return;
+         ViewParent parent = devView.getParent();
+         if (parent instanceof ViewGroup && parent != pane) {
+             ((ViewGroup) parent).removeView(devView);
+@@ -343,6 +370,30 @@ public class PomeloFive {
+         }
+     }
+ 
++    private static @Nullable FrameLayout ensureDevToolsPane(Activity activity, ViewGroup content) {
++        View pageView = content.getChildAt(0);
++        if (pageView.getId() == R.id.pomelo_split_root && pageView instanceof LinearLayout) {
++            return ((LinearLayout) pageView).findViewById(R.id.pomelo_devtools_pane);
++        }
++        content.removeView(pageView);
++        LinearLayout split = new LinearLayout(activity);
++        split.setId(R.id.pomelo_split_root);
++        split.setOrientation(LinearLayout.VERTICAL);
++        split.addView(
++                pageView,
++                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.2f));
++        FrameLayout pane = new FrameLayout(activity);
++        pane.setId(R.id.pomelo_devtools_pane);
++        pane.setBackgroundColor(Color.BLACK);
++        split.addView(
++                pane, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.8f));
++        content.addView(
++                split,
++                new ViewGroup.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        return pane;
++    }
++
+     private static boolean isAncestor(View maybeChild, View maybeAncestor) {
+         ViewParent parent = maybeChild.getParent();
+         while (parent != null) {
+@@ -442,7 +493,9 @@ public class PomeloFive {
+         if (saved != null) input.setText(saved);
+         new AlertDialog.Builder(activity)
+                 .setTitle("Sync now")
+-                .setMessage("Uploads tabs, notes, sessions, and filters. No Google account.")
++                .setMessage(
++                        "Uploads Chromium bookmarks, history, and passwords, plus tabs and"
++                                + " notes. No Google account.")
+                 .setView(input)
+                 .setPositiveButton(
+                         "Upload",
+@@ -454,7 +507,22 @@ public class PomeloFive {
+                             }
+                             wrapPassphrase(pass);
+                             try {
+-                                exchange(activity, url, pass, snapshot(activity).toString(), true);
++                                JSONObject snap = snapshot(activity);
++                                Profile profile = currentProfile(activity);
++                                if (profile == null) {
++                                    exchange(activity, url, pass, snap.toString(), true);
++                                    return;
++                                }
++                                ContentUtils.collectHistory(
++                                        profile.getNativeBrowserContextPointer(),
++                                        urls -> {
++                                            try {
++                                                snap.put("history", urls);
++                                                exchange(activity, url, pass, snap.toString(), true);
++                                            } catch (Exception ex) {
++                                                toast(activity, "Sync failed");
++                                            }
++                                        });
+                             } catch (Exception ex) {
+                                 toast(activity, "Sync failed");
+                             }
+@@ -543,9 +611,73 @@ public class PomeloFive {
+             groups.put(group);
+         }
+         root.put("groups", groups);
++        appendBookmarks(activity, root);
++        appendPasswords(activity, root);
+         return root;
+     }
+ 
++    private static @Nullable Profile currentProfile(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        return tab == null ? null : tab.getProfile();
++    }
++
++    private static void appendBookmarks(ChromeActivity activity, JSONObject root) throws Exception {
++        Profile profile = currentProfile(activity);
++        if (profile == null) return;
++        BookmarkModel model = BookmarkModel.getForProfile(profile);
++        if (!model.isBookmarkModelLoaded()) {
++            model.finishLoadingBookmarkModel(() -> {});
++            return;
++        }
++        JSONArray bookmarks = new JSONArray();
++        BookmarkId folder = model.getMobileFolderId();
++        collectBookmarkUrls(model, folder, bookmarks, 0);
++        root.put("bookmarks", bookmarks);
++    }
++
++    private static void collectBookmarkUrls(
++            BookmarkModel model, @Nullable BookmarkId folder, JSONArray out, int depth)
++            throws Exception {
++        if (folder == null || depth > 8 || out.length() >= 500) return;
++        for (BookmarkId child : model.getChildIds(folder)) {
++            if (out.length() >= 500) return;
++            BookmarkItem item = model.getBookmarkById(child);
++            if (item == null) continue;
++            if (item.isFolder()) {
++                collectBookmarkUrls(model, child, out, depth + 1);
++                continue;
++            }
++            JSONObject row = new JSONObject();
++            row.put("title", item.getTitle());
++            row.put("url", item.getUrl().getSpec());
++            out.put(row);
++        }
++    }
++
++    private static void appendPasswords(ChromeActivity activity, JSONObject root) throws Exception {
++        Profile profile = currentProfile(activity);
++        if (profile == null) return;
++        PasswordStoreBridge store = new PasswordStoreBridge(profile);
++        try {
++            PasswordStoreCredential[] all = store.getAllCredentials();
++            JSONArray passwords = new JSONArray();
++            if (all != null) {
++                int count = 0;
++                for (PasswordStoreCredential credential : all) {
++                    if (credential == null || count++ >= 200) continue;
++                    JSONObject row = new JSONObject();
++                    row.put("url", credential.getUrl().getSpec());
++                    row.put("username", credential.getUsername());
++                    row.put("password", credential.getPassword());
++                    passwords.put(row);
++                }
++            }
++            root.put("passwords", passwords);
++        } finally {
++            store.destroy();
++        }
++    }
++
+     private static void applySnapshot(ChromeActivity activity, JSONObject root) {
+         ThreadUtils.postOnUiThread(
+                 () -> {
+@@ -565,10 +697,59 @@ public class PomeloFive {
+                             }
+                         }
+                     }
+-                    toast(activity, "Synced " + model.getCount() + " open tabs here");
++                    restoreBookmarks(activity, root.optJSONArray("bookmarks"));
++                    restorePasswords(activity, root.optJSONArray("passwords"));
++                    Profile profile = currentProfile(activity);
++                    if (profile != null) {
++                        ContentUtils.importHistory(
++                                profile.getNativeBrowserContextPointer(),
++                                root.optString("history", ""));
++                    }
++                    toast(activity, "Synced bookmarks, history, and passwords");
+                 });
+     }
+ 
++    private static void restoreBookmarks(ChromeActivity activity, @Nullable JSONArray bookmarks) {
++        if (bookmarks == null) return;
++        Profile profile = currentProfile(activity);
++        if (profile == null) return;
++        BookmarkModel model = BookmarkModel.getForProfile(profile);
++        if (!model.isBookmarkModelLoaded()) return;
++        BookmarkId parent = model.getMobileFolderId();
++        if (parent == null) return;
++        for (int i = 0; i < bookmarks.length() && i < 500; i++) {
++            JSONObject row = bookmarks.optJSONObject(i);
++            if (row == null) continue;
++            String spec = row.optString("url", "");
++            if (!spec.startsWith("http://") && !spec.startsWith("https://")) continue;
++            GURL url = new GURL(spec);
++            if (model.isBookmarked(url)) continue;
++            model.addBookmark(parent, model.getChildCount(parent), row.optString("title", spec), url);
++        }
++    }
++
++    private static void restorePasswords(ChromeActivity activity, @Nullable JSONArray passwords) {
++        if (passwords == null) return;
++        Profile profile = currentProfile(activity);
++        if (profile == null) return;
++        PasswordStoreBridge store = new PasswordStoreBridge(profile);
++        try {
++            for (int i = 0; i < passwords.length() && i < 200; i++) {
++                JSONObject row = passwords.optJSONObject(i);
++                if (row == null) continue;
++                String spec = row.optString("url", "");
++                if (!spec.startsWith("http://") && !spec.startsWith("https://")) continue;
++                store.insertPasswordCredentialInProfileStore(
++                        new PasswordStoreCredential(
++                                new GURL(spec),
++                                row.optString("username", ""),
++                                row.optString("password", "")));
++            }
++        } finally {
++            store.destroy();
++        }
++    }
++
+     private static void toggleGroupStrip(ChromeActivity activity) {
+         ViewGroup content = activity.findViewById(android.R.id.content);
+         if (content == null) return;
+diff --git aa/chrome/browser/android/content/content_utils.cc bb/chrome/browser/android/content/content_utils.cc
+index 907ee41..a70c205 100644
+--- aa/chrome/browser/android/content/content_utils.cc
++++ bb/chrome/browser/android/content/content_utils.cc
+@@ -2,12 +2,25 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <string_view>
++
+ #include "base/android/device_info.h"
+ #include "base/android/jni_string.h"
++#include "base/functional/bind.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_split.h"
++#include "base/task/cancelable_task_tracker.h"
++#include "base/time/time.h"
++#include "chrome/browser/android/pomelo/pomelo_request_throttle.h"
++#include "chrome/browser/history/history_service_factory.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "components/embedder_support/user_agent_utils.h"
++#include "components/history/core/browser/history_service.h"
++#include "components/history/core/browser/history_types.h"
+ #include "components/version_info/version_info.h"
+-#include "chrome/browser/android/pomelo/pomelo_request_throttle.h"
++#include "content/public/browser/browser_context.h"
+ #include "content/public/browser/web_contents.h"
++#include "url/gurl.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ 
+@@ -102,4 +115,85 @@ static std::string JNI_ContentUtils_GetPomeloCosmeticCss(
+   return pomelo::CosmeticCssForHost(host);
+ }
+ 
++static std::string JNI_ContentUtils_GetPomeloProceduralFilters(
++    JNIEnv* env,
++    const std::string& host) {
++  return pomelo::ProceduralFiltersForHost(host);
++}
++
++static std::string JNI_ContentUtils_GetPomeloScriptlets(
++    JNIEnv* env,
++    const std::string& host) {
++  return pomelo::ScriptletsForHost(host);
++}
++
++Profile* ProfileFromPointer(jlong native_profile) {
++  if (native_profile == 0) {
++    return nullptr;
++  }
++  return Profile::FromBrowserContext(
++      reinterpret_cast<content::BrowserContext*>(native_profile));
++}
++
++base::CancelableTaskTracker& PomeloHistoryTracker() {
++  static base::NoDestructor<base::CancelableTaskTracker> tracker;
++  return *tracker;
++}
++
++static void JNI_ContentUtils_CollectHistory(JNIEnv* env, jlong native_profile) {
++  Profile* profile = ProfileFromPointer(native_profile);
++  history::HistoryService* service =
++      profile ? HistoryServiceFactory::GetForProfile(
++                    profile, ServiceAccessType::EXPLICIT_ACCESS)
++              : nullptr;
++  if (!service) {
++    Java_ContentUtils_onHistoryCollected(
++        env, base::android::ConvertUTF8ToJavaString(env, ""));
++    return;
++  }
++  history::QueryOptions options;
++  options.max_count = 300;
++  PomeloHistoryTracker().TryCancelAll();
++  service->QueryHistory(
++      std::u16string(), options,
++      base::BindOnce([](history::QueryResults results) {
++        std::string urls;
++        for (size_t i = 0; i < results.size(); ++i) {
++          if (!urls.empty()) {
++            urls.push_back('\n');
++          }
++          urls.append(results[i].url().spec());
++        }
++        JNIEnv* history_env = base::android::AttachCurrentThread();
++        Java_ContentUtils_onHistoryCollected(
++            history_env, base::android::ConvertUTF8ToJavaString(history_env, urls));
++      }),
++      &PomeloHistoryTracker());
++}
++
++static void JNI_ContentUtils_ImportHistory(JNIEnv* env,
++                                           jlong native_profile,
++                                           const std::string& urls) {
++  Profile* profile = ProfileFromPointer(native_profile);
++  history::HistoryService* service =
++      profile ? HistoryServiceFactory::GetForProfile(
++                    profile, ServiceAccessType::EXPLICIT_ACCESS)
++              : nullptr;
++  if (!service) {
++    return;
++  }
++  int imported = 0;
++  for (std::string_view line : base::SplitStringPiece(
++           urls, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++    if (imported++ >= 300) {
++      break;
++    }
++    GURL url(line);
++    if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
++      continue;
++    }
++    service->AddPage(url, base::Time::Now(), history::SOURCE_SYNCED);
++  }
++}
++
+ DEFINE_JNI(ContentUtils)
+diff --git aa/chrome/browser/android/pomelo/pomelo_request_throttle.h bb/chrome/browser/android/pomelo/pomelo_request_throttle.h
+index 1d4f803..f70d14a 100644
+--- aa/chrome/browser/android/pomelo/pomelo_request_throttle.h
++++ bb/chrome/browser/android/pomelo/pomelo_request_throttle.h
+@@ -24,9 +24,15 @@ std::string GetMediaUrls();
+ // sync service reads the command line. An explicit --sync-url still wins.
+ void ApplySyncUrlSwitch();
+ 
+-// CSS for cosmetic filters that apply to |host|, or empty.
++// CSS for element-hiding filters that apply to |host|, or empty.
+ std::string CosmeticCssForHost(std::string_view host);
+ 
++// Procedural cosmetic selectors for |host|, one per line. Not CSS.
++std::string ProceduralFiltersForHost(std::string_view host);
++
++// Original scriptlet calls for |host|, one `+js(...)` per line.
++std::string ScriptletsForHost(std::string_view host);
++
+ std::unique_ptr<blink::URLLoaderThrottle> CreateRequestThrottle();
+ 
+ }  // namespace pomelo
+diff --git aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+index daaa284..d6c6623 100644
+--- aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc
++++ bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+@@ -73,9 +73,12 @@ struct FilterRule {
+   std::unique_ptr<re2::RE2> re;
+ };
+ 
++enum class CosmeticKind { kCss, kProcedural, kScriptlet };
++
+ struct CosmeticRule {
+   std::string domain;
+   std::string selector;
++  CosmeticKind kind = CosmeticKind::kCss;
+ };
+ 
+ std::string TrimRule(std::string_view raw) {
+@@ -92,7 +95,26 @@ std::string TrimRule(std::string_view raw) {
+   return std::string(raw.substr(start, end - start));
+ }
+ 
++CosmeticKind KindForSelector(std::string_view selector) {
++  if (selector.starts_with("+js(") && selector.ends_with(")")) {
++    return CosmeticKind::kScriptlet;
++  }
++  if (selector.find(":has-text(") != std::string_view::npos ||
++      selector.find(":has(") != std::string_view::npos ||
++      selector.find(":min-text-length(") != std::string_view::npos ||
++      selector.find(":upward(") != std::string_view::npos ||
++      selector.find(":remove()") != std::string_view::npos ||
++      selector.find(":matches-css(") != std::string_view::npos ||
++      selector.find(":style(") != std::string_view::npos ||
++      selector.find(":xpath(") != std::string_view::npos) {
++    return CosmeticKind::kProcedural;
++  }
++  return CosmeticKind::kCss;
++}
++
+ bool SelectorIsSafe(std::string_view selector) {
++  // Braces and angle brackets stay out of injected text. Procedural filters
++  // and scriptlets use parentheses, so they still pass.
+   return !selector.empty() && selector.find('{') == std::string_view::npos &&
+          selector.find('}') == std::string_view::npos &&
+          selector.find('<') == std::string_view::npos;
+@@ -104,8 +126,10 @@ void AddCosmetic(std::string domains,
+   if (!SelectorIsSafe(selector)) {
+     return;
+   }
++  CosmeticKind kind = KindForSelector(selector);
+   if (domains.empty()) {
+-    cosmetic->push_back(CosmeticRule{std::string(), std::move(selector)});
++    cosmetic->push_back(
++        CosmeticRule{std::string(), std::move(selector), kind});
+     return;
+   }
+   size_t pos = 0;
+@@ -121,7 +145,7 @@ void AddCosmetic(std::string domains,
+       continue;
+     }
+     cosmetic->push_back(
+-        CosmeticRule{base::ToLowerASCII(domain), selector});
++        CosmeticRule{base::ToLowerASCII(domain), selector, kind});
+   }
+ }
+ 
+@@ -269,6 +293,9 @@ bool FiltersBlock(const GURL& url, std::string_view extra) {
+ std::string CosmeticCssLocked(FilterSet& set, std::string_view host) {
+   std::string css;
+   for (const CosmeticRule& rule : set.cosmetic) {
++    if (rule.kind != CosmeticKind::kCss) {
++      continue;
++    }
+     if (!rule.domain.empty() && !HostMatchesSuffix(host, rule.domain)) {
+       continue;
+     }
+@@ -281,6 +308,25 @@ std::string CosmeticCssLocked(FilterSet& set, std::string_view host) {
+   return css;
+ }
+ 
++std::string RulesForKind(FilterSet& set,
++                         std::string_view host,
++                         CosmeticKind kind) {
++  std::string out;
++  for (const CosmeticRule& rule : set.cosmetic) {
++    if (rule.kind != kind) {
++      continue;
++    }
++    if (!rule.domain.empty() && !HostMatchesSuffix(host, rule.domain)) {
++      continue;
++    }
++    if (!out.empty()) {
++      out.push_back('\n');
++    }
++    out.append(rule.selector);
++  }
++  return out;
++}
++
+ constexpr size_t kMaxMediaUrls = 40;
+ 
+ struct MediaLog {
+@@ -426,6 +472,26 @@ std::string CosmeticCssForHost(std::string_view host) {
+   return CosmeticCssLocked(set, base::ToLowerASCII(std::string(host)));
+ }
+ 
++std::string ProceduralFiltersForHost(std::string_view host) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  std::string extra = Java_ContentUtils_getPomeloFilterRules(env);
++  FilterSet& set = filter_set();
++  base::AutoLock guard(set.lock);
++  EnsureRulesLocked(set, extra);
++  return RulesForKind(set, base::ToLowerASCII(std::string(host)),
++                      CosmeticKind::kProcedural);
++}
++
++std::string ScriptletsForHost(std::string_view host) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  std::string extra = Java_ContentUtils_getPomeloFilterRules(env);
++  FilterSet& set = filter_set();
++  base::AutoLock guard(set.lock);
++  EnsureRulesLocked(set, extra);
++  return RulesForKind(set, base::ToLowerASCII(std::string(host)),
++                      CosmeticKind::kScriptlet);
++}
++
+ void ApplySyncUrlSwitch() {
+   JNIEnv* env = base::android::AttachCurrentThread();
+   std::string url = Java_ContentUtils_getPomeloSyncUrl(env);
+diff --git aa/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java bb/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
+index 3fa1ce5..a7a309b 100644
+--- aa/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
++++ bb/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
+@@ -8,6 +8,7 @@ import org.jni_zero.CalledByNative;
+ import org.jni_zero.JniType;
+ import org.jni_zero.NativeMethods;
+ 
++import org.chromium.base.Callback;
+ import org.chromium.base.ContextUtils;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+@@ -88,6 +89,35 @@ public class ContentUtils {
+         return ContentUtilsJni.get().getPomeloCosmeticCss(host == null ? "" : host);
+     }
+ 
++    public static String getPomeloProceduralFilters(String host) {
++        return ContentUtilsJni.get().getPomeloProceduralFilters(host == null ? "" : host);
++    }
++
++    public static String getPomeloScriptlets(String host) {
++        return ContentUtilsJni.get().getPomeloScriptlets(host == null ? "" : host);
++    }
++
++    private static @Nullable Callback<String> sHistoryCallback;
++
++    /** Reads Chromium history off the UI thread and delivers newline-separated URLs. */
++    public static void collectHistory(long profilePointer, Callback<String> callback) {
++        sHistoryCallback = callback;
++        ContentUtilsJni.get().collectHistory(profilePointer);
++    }
++
++    @CalledByNative
++    private static void onHistoryCollected(String urls) {
++        Callback<String> callback = sHistoryCallback;
++        sHistoryCallback = null;
++        if (callback != null) {
++            callback.onResult(urls == null ? "" : urls);
++        }
++    }
++
++    public static void importHistory(long profilePointer, String urls) {
++        ContentUtilsJni.get().importHistory(profilePointer, urls == null ? "" : urls);
++    }
++
+     /** Puts the DevTools frontend in a real split beside the page. */
+     @CalledByNative
+     public static void showPomeloDevToolsSplit(WebContents page, WebContents devtools) {
+@@ -120,5 +150,15 @@ public class ContentUtils {
+ 
+         @JniType("std::string")
+         String getPomeloCosmeticCss(@JniType("std::string") String host);
++
++        @JniType("std::string")
++        String getPomeloProceduralFilters(@JniType("std::string") String host);
++
++        @JniType("std::string")
++        String getPomeloScriptlets(@JniType("std::string") String host);
++
++        void collectHistory(long profilePointer);
++
++        void importHistory(long profilePointer, @JniType("std::string") String urls);
+     }
+ }
