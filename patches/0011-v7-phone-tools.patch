@@ -1,0 +1,143 @@
+Pomelo v7 on top of the v6 series.
+
+More original scriptlets: abort-current-script, json-prune, prevent-fetch,
+prevent-xhr, no-setTimeout-if, set-local-storage-item, and remove-cookie.
+Procedural filters also accept :nth-ancestor, :matches-attr, :matches-path,
+:remove-attr, :remove-class, and :others. Selectors containing braces or
+angle brackets are still skipped.
+
+The encrypted snapshot now includes account bookmark folders and both reading
+lists, and restores reading-list rows with addToDefaultReadingList. No Google
+account and no fake sync identity.
+
+diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
+index 44d413b..4a8769c 100644
+--- aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
++++ bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
+@@ -173,22 +173,33 @@ public class PomeloFive {
+                 + JSONObject.quote(scriptlets)
+                 + ".split('\\n');"
+                 + "function textOf(node){return (node&&node.textContent||'').replace(/\\s+/g,' ').trim();}"
+-                + "function roots(sel){var cut=sel.search(/:(?:has-text|has|min-text-length|upward|remove|matches-css|style|xpath)\\(/);"
++                + "function roots(sel){var cut=sel.search(/:(?:has-text|has|min-text-length|upward|nth-ancestor|remove-attr|remove-class|remove|others|matches-css|matches-attr|matches-path|style|xpath)\\(/);"
+                 + "var base=cut<0?sel:sel.slice(0,cut);var rest=cut<0?'':sel.slice(cut);"
+                 + "var nodes=[];try{nodes=[].slice.call(document.querySelectorAll(base||'*'));}catch(e){return [];}"
+                 + "var has=rest.match(/^:has-text\\((.*)\\)$/);if(has){var needle=has[1];nodes=nodes.filter(function(n){return textOf(n).indexOf(needle)>=0;});}"
+                 + "var min=rest.match(/^:min-text-length\\((\\d+)\\)/);if(min){var n=+min[1];nodes=nodes.filter(function(el){return textOf(el).length>=n;});}"
+-                + "var up=rest.match(/:upward\\((\\d+)\\)/);if(up){var steps=+up[1];nodes=nodes.map(function(el){var p=el;for(var i=0;i<steps&&p&&p.parentElement;i++)p=p.parentElement;return p;});}"
++                + "var up=rest.match(/:(?:upward|nth-ancestor)\\((\\d+)\\)/);if(up){var steps=+up[1];nodes=nodes.map(function(el){var p=el;for(var i=0;i<steps&&p&&p.parentElement;i++)p=p.parentElement;return p;});}"
++                + "var attr=rest.match(/:matches-attr\\(([^)]*)\\)/);if(attr){var spec=attr[1].split('=');var an=spec[0].trim();var av=spec.length>1?spec.slice(1).join('='):null;nodes=nodes.filter(function(el){if(!el.getAttribute)return false;var got=el.getAttribute(an);return av==null?got!=null:got==av;});}"
++                + "var path=rest.match(/:matches-path\\(([^)]*)\\)/);if(path&&(location.pathname+location.search).indexOf(path[1])<0)return [];"
+                 + "var xp=rest.match(/^:xpath\\((.*)\\)$/);if(xp){var found=[];try{var snap=document.evaluate(xp[1],document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);for(var i=0;i<snap.snapshotLength;i++)found.push(snap.snapshotItem(i));}catch(e){}return found;}"
+                 + "return nodes.filter(Boolean);}"
+-                + "function apply(){lines.forEach(function(line){if(!line)return;var style=line.match(/:style\\(([^)]*)\\)\\s*$/);var remove=/ :remove\\(\\)\\s*$/.test(' '+line)||/:remove\\(\\)\\s*$/.test(line);"
+-                + "var sel=line.replace(/:style\\([^)]*\\)\\s*$/,'').replace(/:remove\\(\\)\\s*$/,'');"
+-                + "roots(sel).forEach(function(el){if(style){style[1].split(';').forEach(function(part){var kv=part.split(':');if(kv.length===2&&!/[<>{}]/.test(kv[0]+kv[1]))el.style.setProperty(kv[0].trim(),kv[1].trim());});}"
+-                + "else if(remove||/:remove\\(\\)/.test(line)){if(el.parentNode)el.parentNode.removeChild(el);}else if(el.parentNode)el.parentNode.removeChild(el);});});}"
++                + "function apply(){lines.forEach(function(line){if(!line)return;var style=line.match(/:style\\(([^)]*)\\)\\s*$/);var rmAttr=line.match(/:remove-attr\\(([^)]*)\\)/);var rmClass=line.match(/:remove-class\\(([^)]*)\\)/);var others=/:others\\(\\)/.test(line);var remove=/:remove\\(\\)/.test(line);"
++                + "var sel=line.replace(/:style\\([^)]*\\)/,'').replace(/:remove-attr\\([^)]*\\)/,'').replace(/:remove-class\\([^)]*\\)/,'').replace(/:others\\(\\)/,'').replace(/:remove\\(\\)/,'');"
++                + "roots(sel).forEach(function(el){if(!el)return;if(style){style[1].split(';').forEach(function(part){var kv=part.split(':');if(kv.length===2&&!/[<>{}]/.test(kv[0]+kv[1]))el.style.setProperty(kv[0].trim(),kv[1].trim());});}"
++                + "if(rmAttr&&el.removeAttribute)el.removeAttribute(rmAttr[1].trim());if(rmClass&&el.classList)el.classList.remove(rmClass[1].trim());"
++                + "if(others&&el.parentNode){[].slice.call(el.parentNode.children).forEach(function(sib){if(sib!==el)sib.parentNode.removeChild(sib);});}"
++                + "else if(remove&&el.parentNode)el.parentNode.removeChild(el);});});}"
+                 + "function runCalls(){calls.forEach(function(call){var m=call.match(/^\\+js\\(([\\w-]+)(?:,(.*))?\\)$/);if(!m)return;var name=m[1];var arg=(m[2]||'').split(',');"
+                 + "if(name==='set-constant'&&arg[0]){try{Object.defineProperty(window,arg[0].trim(),{value:arg[1]?arg[1].trim():undefined});}catch(e){}}"
+                 + "if(name==='remove-attr'&&arg[0]&&arg[1]){document.querySelectorAll(arg[0].trim()).forEach(function(el){el.removeAttribute(arg[1].trim());});}"
+-                + "if(name==='remove-class'&&arg[0]&&arg[1]){document.querySelectorAll(arg[0].trim()).forEach(function(el){el.classList.remove(arg[1].trim());});}});} "
++                + "if(name==='remove-class'&&arg[0]&&arg[1]){document.querySelectorAll(arg[0].trim()).forEach(function(el){el.classList.remove(arg[1].trim());});}"
++                + "if(name==='abort-current-script'&&arg[0]){var needle=arg[0].trim();var proto=Element.prototype;if(!proto.__pomeloNeedles){proto.__pomeloNeedles=[];var append=proto.appendChild;var insert=proto.insertBefore;function blocked(child){if(!child||child.tagName!=='SCRIPT')return false;var blob=(child.src||'')+' '+(child.text||child.textContent||'');return proto.__pomeloNeedles.some(function(n){return blob.indexOf(n)>=0;});}proto.appendChild=function(child){if(blocked(child))return child;return append.call(this,child);};proto.insertBefore=function(child,ref){if(blocked(child))return child;return insert.call(this,child,ref);};}proto.__pomeloNeedles.push(needle);document.querySelectorAll('script').forEach(function(el){var blob=(el.src||'')+' '+(el.text||el.textContent||'');if(blob.indexOf(needle)>=0&&el.parentNode)el.parentNode.removeChild(el);});}"
++                + "if(name==='json-prune'&&arg[0]&&!JSON.__pomeloPrune){var paths=arg[0].split('|');function prune(obj,path){var parts=path.split('.');var cur=obj;for(var i=0;i<parts.length-1;i++){if(!cur||typeof cur!=='object')return;cur=cur[parts[i]];}if(cur&&typeof cur==='object')delete cur[parts[parts.length-1]];}function walk(v){if(!v||typeof v!=='object')return v;paths.forEach(function(p){if(p.trim())prune(v,p.trim());});return v;}var parse=JSON.parse;JSON.parse=function(text,rev){return walk(parse.call(this,text,rev));};JSON.__pomeloPrune=1;}"
++                + "if(name==='prevent-fetch'&&arg[0]){var fetchNeedle=arg[0].trim();var origFetch=window.fetch;if(origFetch)window.fetch=function(input,init){var u=typeof input==='string'?input:(input&&input.url)||'';if(String(u).indexOf(fetchNeedle)>=0)return Promise.resolve(new Response('',{status:200}));return origFetch.apply(this,arguments);};}"
++                + "if(name==='prevent-xhr'&&arg[0]&&window.XMLHttpRequest){var xhrNeedle=arg[0].trim();var open=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(method,u){this.__pomeloBlock=String(u).indexOf(xhrNeedle)>=0;return open.apply(this,arguments);};var send=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.send=function(){if(this.__pomeloBlock)return;return send.apply(this,arguments);};}"
++                + "if(name==='no-setTimeout-if'&&arg[0]){var timerNeedle=arg[0].trim();var origTimer=window.setTimeout;window.setTimeout=function(fn,delay){var src=typeof fn==='string'?fn:((fn&&fn.toString)||function(){return '';}).call(fn);if(src.indexOf(timerNeedle)>=0)return 0;return origTimer.apply(this,arguments);};}"
++                + "if(name==='set-local-storage-item'&&arg[0]){try{localStorage.setItem(arg[0].trim(),arg[1]?arg[1].trim():'');}catch(e){}}"
++                + "if(name==='remove-cookie'&&arg[0]){document.cookie=arg[0].trim()+'=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';});}"
+                 + "function tick(){try{apply();runCalls();}catch(e){}}"
+                 + "tick();new MutationObserver(tick).observe(document.documentElement||document,{childList:true,subtree:true});})()";
+     }
+@@ -630,26 +641,38 @@ public class PomeloFive {
+             return;
+         }
+         JSONArray bookmarks = new JSONArray();
+-        BookmarkId folder = model.getMobileFolderId();
+-        collectBookmarkUrls(model, folder, bookmarks, 0);
++        boolean reading = false;
++        collectBookmarkUrls(model, model.getMobileFolderId(), bookmarks, 0, reading);
++        collectBookmarkUrls(model, model.getAccountMobileFolderId(), bookmarks, 0, reading);
++        collectBookmarkUrls(model, model.getAccountDesktopFolderId(), bookmarks, 0, reading);
++        collectBookmarkUrls(model, model.getAccountOtherFolderId(), bookmarks, 0, reading);
++        collectBookmarkUrls(
++                model, model.getLocalOrSyncableReadingListFolder(), bookmarks, 0, true);
++        collectBookmarkUrls(model, model.getAccountReadingListFolder(), bookmarks, 0, true);
+         root.put("bookmarks", bookmarks);
+     }
+ 
+     private static void collectBookmarkUrls(
+-            BookmarkModel model, @Nullable BookmarkId folder, JSONArray out, int depth)
++            BookmarkModel model,
++            @Nullable BookmarkId folder,
++            JSONArray out,
++            int depth,
++            boolean reading)
+             throws Exception {
+-        if (folder == null || depth > 8 || out.length() >= 500) return;
++        if (folder == null || depth > 8 || out.length() >= 800) return;
++        boolean inReadingList = reading || model.isReadingListFolder(folder);
+         for (BookmarkId child : model.getChildIds(folder)) {
+-            if (out.length() >= 500) return;
++            if (out.length() >= 800) return;
+             BookmarkItem item = model.getBookmarkById(child);
+             if (item == null) continue;
+             if (item.isFolder()) {
+-                collectBookmarkUrls(model, child, out, depth + 1);
++                collectBookmarkUrls(model, child, out, depth + 1, inReadingList);
+                 continue;
+             }
+             JSONObject row = new JSONObject();
+             row.put("title", item.getTitle());
+             row.put("url", item.getUrl().getSpec());
++            if (inReadingList) row.put("kind", "reading");
+             out.put(row);
+         }
+     }
+@@ -717,14 +740,19 @@ public class PomeloFive {
+         if (!model.isBookmarkModelLoaded()) return;
+         BookmarkId parent = model.getMobileFolderId();
+         if (parent == null) return;
+-        for (int i = 0; i < bookmarks.length() && i < 500; i++) {
++        for (int i = 0; i < bookmarks.length() && i < 800; i++) {
+             JSONObject row = bookmarks.optJSONObject(i);
+             if (row == null) continue;
+             String spec = row.optString("url", "");
+             if (!spec.startsWith("http://") && !spec.startsWith("https://")) continue;
+             GURL url = new GURL(spec);
+             if (model.isBookmarked(url)) continue;
+-            model.addBookmark(parent, model.getChildCount(parent), row.optString("title", spec), url);
++            String title = row.optString("title", spec);
++            if ("reading".equals(row.optString("kind", ""))) {
++                model.addToDefaultReadingList(title, url);
++            } else {
++                model.addBookmark(parent, model.getChildCount(parent), title, url);
++            }
+         }
+     }
+ 
+diff --git aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+index d6c6623..39058f6 100644
+--- aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc
++++ bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+@@ -103,8 +103,14 @@ CosmeticKind KindForSelector(std::string_view selector) {
+       selector.find(":has(") != std::string_view::npos ||
+       selector.find(":min-text-length(") != std::string_view::npos ||
+       selector.find(":upward(") != std::string_view::npos ||
++      selector.find(":nth-ancestor(") != std::string_view::npos ||
+       selector.find(":remove()") != std::string_view::npos ||
++      selector.find(":remove-attr(") != std::string_view::npos ||
++      selector.find(":remove-class(") != std::string_view::npos ||
++      selector.find(":others()") != std::string_view::npos ||
+       selector.find(":matches-css(") != std::string_view::npos ||
++      selector.find(":matches-attr(") != std::string_view::npos ||
++      selector.find(":matches-path(") != std::string_view::npos ||
+       selector.find(":style(") != std::string_view::npos ||
+       selector.find(":xpath(") != std::string_view::npos) {
+     return CosmeticKind::kProcedural;
