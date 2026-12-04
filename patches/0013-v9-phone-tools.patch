@@ -1,0 +1,134 @@
+Pomelo v9 on top of the v8 series.
+
+Scriptlet arguments may contain braces and angle brackets. Those characters
+are encoded as ~L~ ~R~ ~A~ before the page script sees them, then decoded
+there. CSS and procedural selectors that contain them are still skipped.
+
+Original scriptlets added: set-constant-expr, replace-fetch-response,
+replace-xhr-response, replace-node-html, and prevent-addEventListener.
+Procedural filters also accept :has-not-text, :min-children, and
+:matches-media. No fake sync identity.
+
+diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
+index d13cedc..80b1232 100644
+--- aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
++++ bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
+@@ -173,10 +173,15 @@ public class PomeloFive {
+                 + JSONObject.quote(scriptlets)
+                 + ".split('\\n');"
+                 + "function textOf(node){return (node&&node.textContent||'').replace(/\\s+/g,' ').trim();}"
+-                + "function roots(sel){var cut=sel.search(/:(?:has-text|has|min-text-length|upward|nth-ancestor|remove-attr|remove-class|remove|others|matches-css-before|matches-css-after|matches-css|matches-attr|matches-path|style|xpath)\\(/);"
++                + "function dec(s){return String(s).split('~L~').join(String.fromCharCode(123)).split('~R~').join(String.fromCharCode(125)).split('~A~').join(String.fromCharCode(60));}"
++                + "function splitArgs(raw){var out=[],cur='',depth=0,q='';for(var i=0;i<raw.length;i++){var c=raw.charAt(i);if(q){cur+=c;if(c===q)q='';continue;}if(c==='\"'||c===\"'\"){q=c;cur+=c;continue;}if(c==='{'||c==='['){depth++;cur+=c;continue;}if(c==='}'||c===']'){depth--;cur+=c;continue;}if(c===','&&depth===0){out.push(cur);cur='';continue;}cur+=c;}if(cur)out.push(cur);return out;}"
++                + "function roots(sel){var cut=sel.search(/:(?:has-text|has-not-text|has|min-text-length|min-children|upward|nth-ancestor|remove-attr|remove-class|remove|others|matches-css-before|matches-css-after|matches-css|matches-attr|matches-media|matches-path|style|xpath)\\(/);"
+                 + "var base=cut<0?sel:sel.slice(0,cut);var rest=cut<0?'':sel.slice(cut);"
+                 + "var nodes=[];try{nodes=[].slice.call(document.querySelectorAll(base||'*'));}catch(e){return [];}"
+                 + "var has=rest.match(/:has-text\\(([^)]*)\\)/);if(has){var needle=has[1];nodes=nodes.filter(function(n){return textOf(n).indexOf(needle)>=0;});}"
++                + "var notText=rest.match(/:has-not-text\\(([^)]*)\\)/);if(notText){var absent=notText[1];nodes=nodes.filter(function(n){return textOf(n).indexOf(absent)<0;});}"
++                + "var kids=rest.match(/:min-children\\((\\d+)\\)/);if(kids){var need=+kids[1];nodes=nodes.filter(function(el){return el.children&&el.children.length>=need;});}"
++                + "var media=rest.match(/:matches-media\\(([^)]*)\\)/);if(media&&!(window.matchMedia&&matchMedia(media[1]).matches))return [];"
+                 + "var inner=rest.match(/:has\\(([^)]*)\\)/);if(inner&&inner[1].indexOf(':')<0){nodes=nodes.filter(function(el){try{return !!el.querySelector(inner[1]);}catch(e){return false;}});} "
+                 + "var min=rest.match(/^:min-text-length\\((\\d+)\\)/);if(min){var n=+min[1];nodes=nodes.filter(function(el){return textOf(el).length>=n;});}"
+                 + "var up=rest.match(/:(?:upward|nth-ancestor)\\((\\d+)\\)/);if(up){var steps=+up[1];nodes=nodes.map(function(el){var p=el;for(var i=0;i<steps&&p&&p.parentElement;i++)p=p.parentElement;return p;});}"
+@@ -191,7 +196,7 @@ public class PomeloFive {
+                 + "if(rmAttr&&el.removeAttribute)el.removeAttribute(rmAttr[1].trim());if(rmClass&&el.classList)el.classList.remove(rmClass[1].trim());"
+                 + "if(others&&el.parentNode){[].slice.call(el.parentNode.children).forEach(function(sib){if(sib!==el)sib.parentNode.removeChild(sib);});}"
+                 + "else if(remove&&el.parentNode)el.parentNode.removeChild(el);});});}"
+-                + "function runCalls(){calls.forEach(function(call){var m=call.match(/^\\+js\\(([\\w-]+)(?:,(.*))?\\)$/);if(!m)return;var name=m[1];var arg=(m[2]||'').split(',');"
++                + "function runCalls(){calls.forEach(function(call){var decoded=dec(call);var m=decoded.match(/^\\+js\\(([\\w-]+)(?:,(.*))?\\)$/);if(!m)return;var name=m[1];var arg=splitArgs(m[2]||'');"
+                 + "if(name==='set-constant'&&arg[0]){try{Object.defineProperty(window,arg[0].trim(),{value:arg[1]?arg[1].trim():undefined});}catch(e){}}"
+                 + "if(name==='remove-attr'&&arg[0]&&arg[1]){document.querySelectorAll(arg[0].trim()).forEach(function(el){el.removeAttribute(arg[1].trim());});}"
+                 + "if(name==='remove-class'&&arg[0]&&arg[1]){document.querySelectorAll(arg[0].trim()).forEach(function(el){el.classList.remove(arg[1].trim());});}"
+@@ -208,7 +213,12 @@ public class PomeloFive {
+                 + "if(name==='href-sanitizer'&&arg[0]){var hrefSel=arg[0].trim();var must=arg[1]?arg[1].trim():'';document.querySelectorAll(hrefSel).forEach(function(el){var href=el.getAttribute&&el.getAttribute('href');if(!href)return;if(must&&href.indexOf(must)<0)return;try{var parsed=new URL(href,location.href);el.setAttribute('href',parsed.origin+parsed.pathname);}catch(e){}});}"
+                 + "if(name==='no-setInterval-if'&&arg[0]){var intervalNeedle=arg[0].trim();var origInterval=window.setInterval;window.setInterval=function(fn,delay){var src=typeof fn==='string'?fn:((fn&&fn.toString)||function(){return '';}).call(fn);if(src.indexOf(intervalNeedle)>=0)return 0;return origInterval.apply(this,arguments);};}"
+                 + "if(name==='prevent-window-open'&&arg[0]){var openNeedle=arg[0].trim();var origOpen=window.open;window.open=function(u){if(String(u||'').indexOf(openNeedle)>=0)return null;return origOpen.apply(this,arguments);};}"
+-                + "if(name==='set-session-storage-item'&&arg[0]){try{sessionStorage.setItem(arg[0].trim(),arg[1]?arg[1].trim():'');}catch(e){}});}"
++                + "if(name==='set-session-storage-item'&&arg[0]){try{sessionStorage.setItem(arg[0].trim(),arg[1]?arg[1].trim():'');}catch(e){}}"
++                + "if(name==='set-constant-expr'&&arg[0]){var expr;try{expr=JSON.parse(arg[1]);}catch(e){expr=arg[1];}try{Object.defineProperty(window,arg[0].trim(),{value:expr});}catch(e){}}"
++                + "if(name==='replace-fetch-response'&&arg[0]&&window.fetch){var urlPart=arg[0];var from=arg[1]||'';var to=arg[2]||'';var origFetch2=window.fetch;window.fetch=function(input,init){var u=typeof input==='string'?input:(input&&input.url)||'';var pending=origFetch2.apply(this,arguments);if(String(u).indexOf(urlPart)<0)return pending;return pending.then(function(res){return res.clone().text().then(function(body){var next=from?body.split(from).join(to):to;return new Response(next,{status:res.status,headers:res.headers});});});};}"
++                + "if(name==='replace-xhr-response'&&arg[0]&&window.XMLHttpRequest){var xhrPart=arg[0];var xhrFrom=arg[1]||'';var xhrTo=arg[2]||'';var xhrOpen=XMLHttpRequest.prototype.open;var xhrSend=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(method,u){this.__pomeloUrl=String(u||'');return xhrOpen.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){var self=this;if(self.__pomeloUrl&&self.__pomeloUrl.indexOf(xhrPart)>=0){self.addEventListener('readystatechange',function(){if(self.readyState===4){var body=self.responseText||'';var next=xhrFrom?body.split(xhrFrom).join(xhrTo):xhrTo;try{Object.defineProperty(self,'responseText',{value:next});Object.defineProperty(self,'response',{value:next});}catch(e){}}});}return xhrSend.apply(this,arguments);};}"
++                + "if(name==='replace-node-html'&&arg[0]){document.querySelectorAll(arg[0].trim()).forEach(function(el){el.innerHTML=arg[1]||'';});}"
++                + "if(name==='prevent-addEventListener'&&arg[0]){var evtName=arg[0].trim();var evtNeedle=arg[1]||'';var add=EventTarget.prototype.addEventListener;EventTarget.prototype.addEventListener=function(type,fn,opts){var src=typeof fn==='string'?fn:((fn&&fn.toString)||function(){return '';}).call(fn);if(type===evtName&&(!evtNeedle||src.indexOf(evtNeedle)>=0))return;return add.call(this,type,fn,opts);};});}"
+                 + "function tick(){try{apply();runCalls();}catch(e){}}"
+                 + "tick();new MutationObserver(tick).observe(document.documentElement||document,{childList:true,subtree:true});})()";
+     }
+diff --git aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+index cde0c26..868717b 100644
+--- aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc
++++ bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+@@ -112,6 +112,9 @@ CosmeticKind KindForSelector(std::string_view selector) {
+       selector.find(":matches-css-after(") != std::string_view::npos ||
+       selector.find(":matches-css(") != std::string_view::npos ||
+       selector.find(":matches-attr(") != std::string_view::npos ||
++      selector.find(":has-not-text(") != std::string_view::npos ||
++      selector.find(":min-children(") != std::string_view::npos ||
++      selector.find(":matches-media(") != std::string_view::npos ||
+       selector.find(":matches-path(") != std::string_view::npos ||
+       selector.find(":style(") != std::string_view::npos ||
+       selector.find(":xpath(") != std::string_view::npos) {
+@@ -120,21 +123,45 @@ CosmeticKind KindForSelector(std::string_view selector) {
+   return CosmeticKind::kCss;
+ }
+ 
+-bool SelectorIsSafe(std::string_view selector) {
+-  // Braces and angle brackets stay out of injected text. Procedural filters
+-  // and scriptlets use parentheses, so they still pass.
+-  return !selector.empty() && selector.find('{') == std::string_view::npos &&
++bool SelectorIsSafe(std::string_view selector, CosmeticKind kind) {
++  if (selector.empty()) {
++    return false;
++  }
++  // Scriptlet arguments may contain braces or angle brackets. Those characters
++  // are encoded before the text is handed to the page, and they never enter
++  // CSS selectors.
++  if (kind == CosmeticKind::kScriptlet) {
++    return selector.starts_with("+js(") && selector.ends_with(")");
++  }
++  return selector.find('{') == std::string_view::npos &&
+          selector.find('}') == std::string_view::npos &&
+          selector.find('<') == std::string_view::npos;
+ }
+ 
++std::string EncodeScriptlet(std::string_view selector) {
++  std::string out;
++  out.reserve(selector.size());
++  for (char c : selector) {
++    if (c == '{') {
++      out.append("~L~");
++    } else if (c == '}') {
++      out.append("~R~");
++    } else if (c == '<') {
++      out.append("~A~");
++    } else {
++      out.push_back(c);
++    }
++  }
++  return out;
++}
++
+ void AddCosmetic(std::string domains,
+                  std::string selector,
+                  std::vector<CosmeticRule>* cosmetic) {
+-  if (!SelectorIsSafe(selector)) {
++  CosmeticKind kind = KindForSelector(selector);
++  if (!SelectorIsSafe(selector, kind)) {
+     return;
+   }
+-  CosmeticKind kind = KindForSelector(selector);
+   if (domains.empty()) {
+     cosmetic->push_back(
+         CosmeticRule{std::string(), std::move(selector), kind});
+@@ -330,7 +357,11 @@ std::string RulesForKind(FilterSet& set,
+     if (!out.empty()) {
+       out.push_back('\n');
+     }
+-    out.append(rule.selector);
++    if (kind == CosmeticKind::kScriptlet) {
++      out.append(EncodeScriptlet(rule.selector));
++    } else {
++      out.append(rule.selector);
++    }
+   }
+   return out;
+ }
