@@ -1,0 +1,728 @@
+Pomelo v11 on top of the v9 series.
+
+More tools can show two open tabs side by side. The current page stays in
+the left half of the compositor. The other tab's content view moves into a
+pane on the right, and that tab keeps rendering while it is not selected.
+Close split view, the Close control on the divider, or switching to another
+tab restores the single page. A tab that has never been opened has no content
+view yet; the picker asks for it to be opened once.
+
+Find tab filters the open tabs by title or URL and switches to the match. Recently
+closed lists tabs closed in this process, newest first, and reopens one. If
+the close can still be undone, the original tab comes back. Otherwise the
+URL opens in a new tab. The list is not written to disk and is not a sync
+account.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 3ad62b7..29a19d5 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1017,6 +1017,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
++  "java/src/org/chromium/chrome/browser/pomelo/PomeloTabs.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 26ba319..ec843cb 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -68,12 +68,16 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_notes" />
+     <item type="id" name="pomelo_reader" />
+     <item type="id" name="pomelo_reader_look" />
++    <item type="id" name="pomelo_recent_tabs" />
+     <item type="id" name="pomelo_save_pdf" />
+     <item type="id" name="pomelo_sessions" />
+     <item type="id" name="pomelo_split_root" />
++    <item type="id" name="pomelo_split_view" />
+     <item type="id" name="pomelo_sync_now" />
+     <item type="id" name="pomelo_sync_server" />
+     <item type="id" name="pomelo_tab_group" />
++    <item type="id" name="pomelo_tab_search" />
++    <item type="id" name="pomelo_tab_split_pane" />
+     <item type="id" name="pomelo_translate" />
+     <item type="id" name="pomelo_user_agent" />
+     <item type="id" name="pomelo_userscripts" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index eef93f5..579c2c2 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -173,6 +173,7 @@ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeMessageController;
+ import org.chromium.chrome.browser.ntp.NewTabPageUma;
+ import org.chromium.chrome.browser.offlinepages.OfflinePageUtils;
++import org.chromium.chrome.browser.pomelo.PomeloTabs;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.omaha.UpdateMenuItemHelper;
+ import org.chromium.chrome.browser.omaha.inline.InAppUpdateController;
+@@ -2396,6 +2397,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+     public void finishNativeInitialization() {
+         mNativeInitialized = true;
+         PomeloTools.syncNativeFromPrefs();
++        PomeloTabs.attach(this);
+ 
+         if (ChromeFeatureList.isEnabled(ChromeFeatureList.UMA_SESSION_CORRECTNESS_FIXES)) {
+             startUmaSession();
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTabs.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTabs.java
+new file mode 100644
+index 0000000..c97faec
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTabs.java
+@@ -0,0 +1,598 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.pomelo;
++
++import android.content.Context;
++import android.graphics.Color;
++import android.text.Editable;
++import android.text.TextWatcher;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.ViewParent;
++import android.widget.ArrayAdapter;
++import android.widget.EditText;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.ListView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AlertDialog;
++import androidx.coordinatorlayout.widget.CoordinatorLayout;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tab.TabLaunchType;
++import org.chromium.chrome.browser.tab.TabSelectionType;
++import org.chromium.chrome.browser.tabmodel.TabModel;
++import org.chromium.chrome.browser.tabmodel.TabModelObserver;
++import org.chromium.chrome.browser.tabmodel.TabModelSelector;
++import org.chromium.content_public.browser.WebContents;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++import java.util.WeakHashMap;
++
++/**
++ * Side-by-side tabs, search across open tabs, and tabs closed in this process.
++ * The closed list stays in memory for the session and is not a sync identity.
++ */
++@NullMarked
++public class PomeloTabs {
++    private static final int CLOSED_LIMIT = 30;
++
++    private static final class Closed {
++        final int id;
++        final String title;
++        final String url;
++        final boolean offTheRecord;
++
++        Closed(int id, String title, String url, boolean offTheRecord) {
++            this.id = id;
++            this.title = title;
++            this.url = url;
++            this.offTheRecord = offTheRecord;
++        }
++    }
++
++    private static final class Split {
++        final int primaryId;
++        final int secondaryId;
++        final boolean startedOffscreen;
++        final int savedWidth;
++        final int savedGravity;
++        final boolean hadGravity;
++        @Nullable View.OnLayoutChangeListener listener;
++
++        Split(
++                int primaryId,
++                int secondaryId,
++                boolean startedOffscreen,
++                int savedWidth,
++                int savedGravity,
++                boolean hadGravity) {
++            this.primaryId = primaryId;
++            this.secondaryId = secondaryId;
++            this.startedOffscreen = startedOffscreen;
++            this.savedWidth = savedWidth;
++            this.savedGravity = savedGravity;
++            this.hadGravity = hadGravity;
++        }
++    }
++
++    private static final List<Closed> CLOSED = new ArrayList<>();
++    private static final Map<ChromeActivity, Split> SPLITS = new WeakHashMap<>();
++    private static final Set<ChromeActivity> CLOSING =
++            Collections.newSetFromMap(new WeakHashMap<>());
++    private static final Set<TabModelSelector> ATTACHED =
++            Collections.newSetFromMap(new WeakHashMap<>());
++
++    private static final TabModelObserver OBSERVER =
++            new TabModelObserver() {
++                @Override
++                public void willCloseTab(Tab tab, boolean didCloseAlone) {
++                    remember(tab);
++                }
++
++                @Override
++                public void willCloseTabs(List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
++                    for (Tab tab : tabs) remember(tab);
++                }
++
++                @Override
++                public void tabClosureUndone(Tab tab) {
++                    forget(tab.getId());
++                }
++
++                @Override
++                public void onTabCloseUndone(List<Tab> tabs, boolean isAllTabs) {
++                    for (Tab tab : tabs) forget(tab.getId());
++                }
++
++                @Override
++                public void didSelectTab(Tab tab, @TabSelectionType int type, int lastId) {
++                    List<ChromeActivity> closing = new ArrayList<>();
++                    for (Map.Entry<ChromeActivity, Split> entry :
++                            new ArrayList<>(SPLITS.entrySet())) {
++                        ChromeActivity activity = entry.getKey();
++                        Split split = entry.getValue();
++                        if (activity == null || split == null) continue;
++                        if (activity.isDestroyed()) {
++                            closing.add(activity);
++                            continue;
++                        }
++                        if (!activity.areTabModelsInitialized()) continue;
++                        Tab current = activity.getActivityTab();
++                        if (current != null
++                                && current.getId() == tab.getId()
++                                && tab.getId() != split.primaryId) {
++                            closing.add(activity);
++                        }
++                    }
++                    for (ChromeActivity activity : closing) closeSplit(activity, null);
++                }
++            };
++
++    private PomeloTabs() {}
++
++    /** Watches tab closures once the tab models exist. Safe to call more than once. */
++    public static void attach(ChromeActivity activity) {
++        if (!activity.areTabModelsInitialized()) return;
++        TabModelSelector selector = activity.getTabModelSelector();
++        if (!ATTACHED.add(selector)) return;
++        selector.addObserverToAllModels(OBSERVER);
++    }
++
++    public static String splitTitle(Context context) {
++        ChromeActivity activity = activityFrom(context);
++        boolean open =
++                activity != null ? SPLITS.containsKey(activity) : !SPLITS.isEmpty();
++        return open ? "Close split view" : "Split view";
++    }
++
++    public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (id == R.id.pomelo_split_view) {
++            attach(activity);
++            if (SPLITS.containsKey(activity)) {
++                closeSplit(activity, null);
++                toast(activity, "Split view closed");
++            } else {
++                openSplitPicker(activity);
++            }
++            return true;
++        }
++        if (id == R.id.pomelo_tab_search) {
++            attach(activity);
++            showSearch(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_recent_tabs) {
++            attach(activity);
++            showRecent(activity);
++            return true;
++        }
++        return false;
++    }
++
++    private static void openSplitPicker(ChromeActivity activity) {
++        Tab current = activity.getActivityTab();
++        if (current == null) {
++            toast(activity, "No tab to split");
++            return;
++        }
++        List<Tab> others = new ArrayList<>();
++        for (Tab tab : allTabs(activity)) {
++            if (tab.getId() != current.getId()) others.add(tab);
++        }
++        if (others.isEmpty()) {
++            toast(activity, "Need two tabs to split");
++            return;
++        }
++        String[] labels = new String[others.size()];
++        for (int i = 0; i < others.size(); i++) labels[i] = label(others.get(i));
++        new AlertDialog.Builder(activity)
++                .setTitle("Split with")
++                .setItems(
++                        labels,
++                        (dialog, which) -> openSplit(activity, current, others.get(which)))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void openSplit(ChromeActivity activity, Tab primary, Tab secondary) {
++        if (primary.getId() == secondary.getId()) return;
++        closeSplit(activity, null);
++        View compositor = activity.findViewById(R.id.compositor_view_holder);
++        if (compositor == null || !(compositor.getParent() instanceof ViewGroup parent)) {
++            toast(activity, "Can't split this window");
++            return;
++        }
++        secondary.loadIfNeeded(true);
++        View page = secondary.getView();
++        if (page == null
++                || page == compositor
++                || page == parent
++                || page.getClass().getSimpleName().contains("Deferred")) {
++            toast(activity, "Open that tab once, then split");
++            return;
++        }
++        ViewGroup.LayoutParams compLp = compositor.getLayoutParams();
++        if (compLp == null) {
++            toast(activity, "Can't split this window");
++            return;
++        }
++        int savedWidth = compLp.width;
++        int savedGravity = Gravity.NO_GRAVITY;
++        boolean hadGravity = false;
++        if (compLp instanceof CoordinatorLayout.LayoutParams clp) {
++            hadGravity = true;
++            savedGravity = clp.gravity;
++            clp.gravity = Gravity.START | Gravity.TOP;
++        }
++        int half = halfWidth(parent);
++        compLp.width = half;
++        compositor.setLayoutParams(compLp);
++
++        FrameLayout pane = new FrameLayout(activity);
++        pane.setId(R.id.pomelo_tab_split_pane);
++        pane.setBackgroundColor(Color.BLACK);
++        detach(page);
++        pane.addView(
++                page,
++                new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        TextView close = new TextView(activity);
++        close.setText("Close");
++        close.setTextColor(Color.WHITE);
++        close.setBackgroundColor(0xCC202124);
++        int pad = dp(activity, 10);
++        close.setPadding(pad, pad / 2, pad, pad / 2);
++        close.setOnClickListener(v -> closeSplit(activity, secondary));
++        FrameLayout.LayoutParams closeLp =
++                new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.WRAP_CONTENT,
++                        ViewGroup.LayoutParams.WRAP_CONTENT,
++                        Gravity.CENTER_VERTICAL | Gravity.START);
++        closeLp.leftMargin = dp(activity, 4);
++        pane.addView(close, closeLp);
++        pane.addOnAttachStateChangeListener(
++                new View.OnAttachStateChangeListener() {
++                    @Override
++                    public void onViewAttachedToWindow(View v) {}
++
++                    @Override
++                    public void onViewDetachedFromWindow(View v) {
++                        if (SPLITS.containsKey(activity)) closeSplit(activity, secondary);
++                    }
++                });
++
++        CoordinatorLayout.LayoutParams paneLp =
++                new CoordinatorLayout.LayoutParams(half, ViewGroup.LayoutParams.MATCH_PARENT);
++        paneLp.gravity = Gravity.END | Gravity.TOP;
++        parent.addView(pane, parent.indexOfChild(compositor) + 1, paneLp);
++
++        boolean canRender = secondary.getWebContents() != null;
++        Split split =
++                new Split(
++                        primary.getId(),
++                        secondary.getId(),
++                        canRender,
++                        savedWidth,
++                        savedGravity,
++                        hadGravity);
++        split.listener =
++                (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
++                    if (right - left == oldRight - oldLeft) return;
++                    resize(activity, right - left);
++                };
++        parent.addOnLayoutChangeListener(split.listener);
++        SPLITS.put(activity, split);
++        if (canRender) {
++            // Start after the pane has a size, so the renderer has a backing surface.
++            pane.post(
++                    () -> {
++                        if (SPLITS.get(activity) != split) return;
++                        WebContents webContents = secondary.getWebContents();
++                        if (webContents == null
++                                || secondary.getIsOffscreenRenderingSupplier().get()) {
++                            return;
++                        }
++                        secondary.startOffscreenRendering();
++                    });
++        }
++        toast(activity, "Split view");
++    }
++
++    private static void resize(ChromeActivity activity, int width) {
++        Split split = SPLITS.get(activity);
++        if (split == null || width <= 0) return;
++        int half = Math.max(width / 2, 1);
++        View compositor = activity.findViewById(R.id.compositor_view_holder);
++        View pane = activity.findViewById(R.id.pomelo_tab_split_pane);
++        if (compositor != null) {
++            ViewGroup.LayoutParams lp = compositor.getLayoutParams();
++            if (lp != null && lp.width != half) {
++                lp.width = half;
++                compositor.requestLayout();
++            }
++        }
++        if (pane != null) {
++            ViewGroup.LayoutParams lp = pane.getLayoutParams();
++            if (lp != null && lp.width != half) {
++                lp.width = half;
++                pane.requestLayout();
++            }
++        }
++    }
++
++    private static void closeSplit(ChromeActivity activity, @Nullable Tab knownSecondary) {
++        if (!CLOSING.add(activity)) return;
++        try {
++            Split split = SPLITS.remove(activity);
++            View compositor = activity.findViewById(R.id.compositor_view_holder);
++            View pane = activity.findViewById(R.id.pomelo_tab_split_pane);
++            if (split != null
++                    && split.listener != null
++                    && compositor != null
++                    && compositor.getParent() instanceof View parent) {
++                parent.removeOnLayoutChangeListener(split.listener);
++            }
++            if (pane instanceof ViewGroup group) {
++                group.removeAllViews();
++                ViewParent parent = pane.getParent();
++                if (parent instanceof ViewGroup parentGroup) parentGroup.removeView(pane);
++            }
++            if (split != null && split.startedOffscreen) {
++                Tab secondary = knownSecondary;
++                if (secondary == null && activity.areTabModelsInitialized()) {
++                    secondary = activity.getTabModelSelector().getTabById(split.secondaryId);
++                }
++                if (secondary != null) secondary.stopOffscreenRendering();
++            }
++            if (split != null && compositor != null) {
++                ViewGroup.LayoutParams lp = compositor.getLayoutParams();
++                if (lp != null) {
++                    lp.width = split.savedWidth;
++                    if (split.hadGravity && lp instanceof CoordinatorLayout.LayoutParams clp) {
++                        clp.gravity = split.savedGravity;
++                    }
++                    compositor.setLayoutParams(lp);
++                }
++            }
++        } finally {
++            CLOSING.remove(activity);
++        }
++    }
++
++    private static void showSearch(ChromeActivity activity) {
++        if (!activity.areTabModelsInitialized()) {
++            toast(activity, "Tabs are still loading");
++            return;
++        }
++        List<Tab> tabs = allTabs(activity);
++        if (tabs.isEmpty()) {
++            toast(activity, "No open tabs");
++            return;
++        }
++        int pad = dp(activity, 12);
++        LinearLayout layout = new LinearLayout(activity);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        layout.setPadding(pad, pad, pad, 0);
++        EditText query = new EditText(activity);
++        query.setHint("Title or URL");
++        query.setSingleLine(true);
++        layout.addView(
++                query,
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++        ListView list = new ListView(activity);
++        layout.addView(
++                list,
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 320)));
++        List<Tab> shown = new ArrayList<>();
++        List<String> labels = new ArrayList<>();
++        ArrayAdapter<String> adapter =
++                new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, labels);
++        list.setAdapter(adapter);
++        Runnable refill =
++                () -> {
++                    String needle = query.getText().toString().trim();
++                    shown.clear();
++                    labels.clear();
++                    for (Tab tab : tabs) {
++                        if (!matches(tab, needle)) continue;
++                        shown.add(tab);
++                        labels.add(searchLabel(tab));
++                    }
++                    adapter.notifyDataSetChanged();
++                };
++        refill.run();
++        query.addTextChangedListener(
++                new TextWatcher() {
++                    @Override
++                    public void beforeTextChanged(
++                            CharSequence s, int start, int count, int after) {}
++
++                    @Override
++                    public void onTextChanged(CharSequence s, int start, int before, int count) {}
++
++                    @Override
++                    public void afterTextChanged(Editable s) {
++                        refill.run();
++                    }
++                });
++        AlertDialog dialog =
++                new AlertDialog.Builder(activity)
++                        .setTitle("Find tab")
++                        .setView(layout)
++                        .setNegativeButton(android.R.string.cancel, null)
++                        .create();
++        list.setOnItemClickListener(
++                (parent, view, position, id) -> {
++                    if (position >= 0 && position < shown.size()) {
++                        selectTab(activity, shown.get(position));
++                    }
++                    dialog.dismiss();
++                });
++        dialog.show();
++    }
++
++    private static void showRecent(ChromeActivity activity) {
++        if (CLOSED.isEmpty()) {
++            toast(activity, "No tabs closed this session");
++            return;
++        }
++        List<Closed> snapshot = new ArrayList<>(CLOSED);
++        String[] labels = new String[snapshot.size()];
++        for (int i = 0; i < snapshot.size(); i++) labels[i] = label(snapshot.get(i));
++        new AlertDialog.Builder(activity)
++                .setTitle("Recently closed")
++                .setItems(labels, (dialog, which) -> reopen(activity, snapshot.get(which)))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void reopen(ChromeActivity activity, Closed closed) {
++        if (!activity.areTabModelsInitialized()) return;
++        TabModelSelector selector = activity.getTabModelSelector();
++        TabModel model = selector.getModel(closed.offTheRecord);
++        if (model.isClosurePending(closed.id)) {
++            model.cancelTabClosure(closed.id);
++            CLOSED.remove(closed);
++            return;
++        }
++        activity.getTabCreator(closed.offTheRecord)
++                .launchUrl(closed.url, TabLaunchType.FROM_CHROME_UI);
++        CLOSED.remove(closed);
++    }
++
++    private static void selectTab(ChromeActivity activity, Tab tab) {
++        if (!activity.areTabModelsInitialized()) return;
++        TabModelSelector selector = activity.getTabModelSelector();
++        Tab live = selector.getTabById(tab.getId());
++        if (live == null) {
++            toast(activity, "That tab is gone");
++            return;
++        }
++        boolean offRecord = live.isOffTheRecord();
++        if (selector.isOffTheRecordModelSelected() != offRecord) {
++            selector.selectModel(offRecord);
++        }
++        TabModel model = selector.getModel(offRecord);
++        int index = model.indexOf(live);
++        if (index >= 0) model.setIndex(index, TabSelectionType.FROM_USER);
++    }
++
++    private static void remember(Tab tab) {
++        String url = tab.getUrl().getSpec();
++        if (url.isEmpty()) return;
++        forget(tab.getId());
++        String title = tab.getTitle();
++        CLOSED.add(0, new Closed(tab.getId(), title, url, tab.isOffTheRecord()));
++        while (CLOSED.size() > CLOSED_LIMIT) CLOSED.remove(CLOSED.size() - 1);
++        List<ChromeActivity> affected = new ArrayList<>();
++        for (Map.Entry<ChromeActivity, Split> entry : new ArrayList<>(SPLITS.entrySet())) {
++            ChromeActivity activity = entry.getKey();
++            Split split = entry.getValue();
++            if (activity == null || split == null) continue;
++            if (split.primaryId == tab.getId() || split.secondaryId == tab.getId()) {
++                affected.add(activity);
++            }
++        }
++        for (ChromeActivity activity : affected) {
++            Split split = SPLITS.get(activity);
++            Tab secondary = split != null && split.secondaryId == tab.getId() ? tab : null;
++            closeSplit(activity, secondary);
++        }
++    }
++
++    private static void forget(int tabId) {
++        CLOSED.removeIf(closed -> closed.id == tabId);
++    }
++
++    private static List<Tab> allTabs(ChromeActivity activity) {
++        List<Tab> tabs = new ArrayList<>();
++        if (!activity.areTabModelsInitialized()) return tabs;
++        TabModelSelector selector = activity.getTabModelSelector();
++        for (boolean offRecord : new boolean[] {false, true}) {
++            TabModel model = selector.getModel(offRecord);
++            for (int i = 0; i < model.getCount(); i++) {
++                Tab tab = model.getTabAt(i);
++                if (tab != null) tabs.add(tab);
++            }
++        }
++        return tabs;
++    }
++
++    private static boolean matches(Tab tab, String query) {
++        if (query.isEmpty()) return true;
++        String needle = query.toLowerCase(Locale.US);
++        return tab.getTitle().toLowerCase(Locale.US).contains(needle)
++                || tab.getUrl().getSpec().toLowerCase(Locale.US).contains(needle);
++    }
++
++    private static String label(Tab tab) {
++        String title = tab.getTitle();
++        if (title.isEmpty()) title = tab.getUrl().getSpec();
++        if (title.isEmpty()) title = "Tab";
++        if (tab.isOffTheRecord()) title = "Incognito · " + title;
++        return title;
++    }
++
++    private static String searchLabel(Tab tab) {
++        String title = label(tab);
++        String url = tab.getUrl().getSpec();
++        if (url.isEmpty() || title.contains(url)) return title;
++        return title + " — " + url;
++    }
++
++    private static String label(Closed closed) {
++        String title = closed.title.isEmpty() ? closed.url : closed.title;
++        if (closed.offTheRecord) title = "Incognito · " + title;
++        if (!closed.url.isEmpty() && !title.contains(closed.url)) {
++            title = title + " — " + closed.url;
++        }
++        return title;
++    }
++
++    private static @Nullable ChromeActivity activityFrom(Context context) {
++        Context current = context;
++        while (current instanceof android.content.ContextWrapper) {
++            if (current instanceof ChromeActivity activity) return activity;
++            Context next = ((android.content.ContextWrapper) current).getBaseContext();
++            if (next == null || next == current) break;
++            current = next;
++        }
++        return null;
++    }
++
++    private static void detach(View view) {
++        ViewParent parent = view.getParent();
++        if (parent instanceof ViewGroup group) group.removeView(view);
++    }
++
++    private static int halfWidth(View view) {
++        int width = view.getWidth();
++        if (width <= 0) width = view.getResources().getDisplayMetrics().widthPixels;
++        return Math.max(width / 2, 1);
++    }
++
++    private static int dp(Context context, int value) {
++        return (int) (value * context.getResources().getDisplayMetrics().density + 0.5f);
++    }
++
++    private static void toast(Context context, String message) {
++        Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+index 9ba8054..706ebc8 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+@@ -95,6 +95,7 @@ public class PomeloTools {
+         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+         if (PomeloMore.handleMenuAction(activity, id)) return true;
+         if (PomeloFive.handleMenuAction(activity, id)) return true;
++        if (PomeloTabs.handleMenuAction(activity, id)) return true;
+         if (id == R.id.pomelo_float_video) {
+             floatVideo(activity);
+             return true;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index f22f41c..4508f85 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+ import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloTabs;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+@@ -321,6 +322,11 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
+         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
+         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
++        ListItem split = pomeloItem(R.id.pomelo_split_view, R.string.menu_pomelo_split_view);
++        PomeloTools.retitle(split, PomeloTabs.splitTitle(mContext));
++        items.add(split);
++        items.add(pomeloItem(R.id.pomelo_tab_search, R.string.menu_pomelo_tab_search));
++        items.add(pomeloItem(R.id.pomelo_recent_tabs, R.string.menu_pomelo_recent_tabs));
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 704304b..aec0d6e 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
+         Edge swipe
+       </message>
++      <message name="IDS_MENU_POMELO_SPLIT_VIEW" desc="Menu item that shows two tabs side by side. [CHAR_LIMIT=27]">
++        Split view
++      </message>
++      <message name="IDS_MENU_POMELO_TAB_SEARCH" desc="Menu item that finds an open tab by title or URL. [CHAR_LIMIT=27]">
++        Find tab
++      </message>
++      <message name="IDS_MENU_POMELO_RECENT_TABS" desc="Menu item that lists tabs closed in this session. [CHAR_LIMIT=27]">
++        Recently closed
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
