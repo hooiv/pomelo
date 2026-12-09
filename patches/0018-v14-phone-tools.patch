@@ -1,0 +1,751 @@
+Pomelo v14 phone tools on top of the v9 series.
+
+Browsing profiles: Main keeps the existing data directory. Second uses a
+separate directory, chosen before startup, so cookies, history, and site data
+stay apart. More tools switches between them and restarts Pomelo. This is not
+an account and does not invent a sync identity. Android's ProfileManager still
+cannot create a second regular profile from Java, so the directory switch is
+the separation this target can do without new JNI.
+
+Generate password suggests a strong password when an empty password field is
+focused, and from More tools. The suggestion is an Android dialog. Copy puts
+it on the clipboard. Fill writes it into the focused password field, including
+a same-origin frame, using the input's native value setter.
+
+Find bookmark matches a title or URL, including the reading lists, and opens
+the bookmark in the current tab.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 3ad62b7..78a766b 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1017,6 +1017,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
++  "java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 26ba319..b4da70a 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -52,6 +52,7 @@ found in the LICENSE file.
+     <item type="id" name="open_recently_closed_tab" />
+     <item type="id" name="open_tab_strip_context_menu" />
+     <item type="id" name="pomelo_ad_block" />
++    <item type="id" name="pomelo_bookmark_search" />
+     <item type="id" name="pomelo_customize_menu" />
+     <item type="id" name="pomelo_desktop_site" />
+     <item type="id" name="pomelo_devtools_pane" />
+@@ -60,12 +61,14 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_filters" />
+     <item type="id" name="pomelo_float_video" />
+     <item type="id" name="pomelo_force_zoom" />
++    <item type="id" name="pomelo_generate_password" />
+     <item type="id" name="pomelo_group_strip" />
+     <item type="id" name="pomelo_incognito_lock" />
+     <item type="id" name="pomelo_media" />
+     <item type="id" name="pomelo_navigate_back" />
+     <item type="id" name="pomelo_navigate_forward" />
+     <item type="id" name="pomelo_notes" />
++    <item type="id" name="pomelo_profile" />
+     <item type="id" name="pomelo_reader" />
+     <item type="id" name="pomelo_reader_look" />
+     <item type="id" name="pomelo_save_pdf" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+index 19c3b81..1054dbc 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+@@ -129,6 +129,23 @@ public class SplitCompatApplication extends Application {
+         super.startActivity(intent, options);
+     }
+ 
++    /**
++     * Pomelo keeps a second browsing profile in its own data directory so cookies, history, and
++     * site data stay apart from the main profile. The preference {@code pomelo_browsing_profile}
++     * lives in the default shared preferences, which are not inside that directory. {@code second}
++     * selects the other directory; anything else keeps {@link #PRIVATE_DATA_DIRECTORY_SUFFIX}.
++     * This is not an account.
++     */
++    private static void setPomeloDataDirectory() {
++        String selected =
++                ContextUtils.getAppSharedPreferences().getString("pomelo_browsing_profile", "main");
++        if ("second".equals(selected)) {
++            PathUtils.setPrivateDataDirectorySuffix("chrome_pomelo_alt", "pomelo_alt");
++            return;
++        }
++        PathUtils.setPrivateDataDirectorySuffix(PRIVATE_DATA_DIRECTORY_SUFFIX);
++    }
++
+     // Called by the framework for ALL processes. Runs before ContentProviders are created.
+     // Quirk: context.getApplicationContext() returns null during this method.
+     @Override
+@@ -224,7 +241,7 @@ public class SplitCompatApplication extends Application {
+             // (see ChildProcessService.java).
+             CommandLineInitUtil.initCommandLine(
+                     COMMAND_LINE_FILE, SplitCompatApplication::shouldUseDebugFlags);
+-            PathUtils.setPrivateDataDirectorySuffix(PRIVATE_DATA_DIRECTORY_SUFFIX);
++            setPomeloDataDirectory();
+             // Register for activity lifecycle callbacks. Must be done before any activities are
+             // created and is needed only by processes that use the ApplicationStatus api (which
+             // for Chrome is just the browser process).
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
+new file mode 100644
+index 0000000..010c62c
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
+@@ -0,0 +1,586 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.pomelo;
++
++import android.app.AlarmManager;
++import android.app.PendingIntent;
++import android.content.ClipData;
++import android.content.ClipboardManager;
++import android.content.Context;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.os.Handler;
++import android.os.Looper;
++import android.text.InputType;
++import android.view.View;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AlertDialog;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.bookmarks.BookmarkModel;
++import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.profiles.ProfileManager;
++import org.chromium.chrome.browser.profiles.ProfileManagerUtils;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.components.bookmarks.BookmarkId;
++import org.chromium.components.bookmarks.BookmarkItem;
++import org.chromium.content_public.browser.LoadUrlParams;
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.url.GURL;
++
++import java.security.SecureRandom;
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++
++/**
++ * Separate browsing profile, password suggestion, and bookmark search.
++ *
++ * <p>Android's ProfileManager does not create a second regular profile from Java. The second
++ * profile is another data directory chosen before the browser starts, so its cookies, history, and
++ * site data stay apart from the main profile. Switching closes the process; the choice is stored
++ * in the default shared preferences, outside either directory. It is not an account.
++ */
++@NullMarked
++public class PomeloPhone {
++    /** Same key read by SplitCompatApplication before the data directory is chosen. */
++    static final String KEY_PROFILE = "pomelo_browsing_profile";
++
++    private static final String PROFILE_MAIN = "main";
++    private static final String PROFILE_SECOND = "second";
++    private static final int WATCH_MS = 800;
++    private static final int MAX_RESULTS = 40;
++    private static final int MAX_NODES = 5000;
++    private static final int PASSWORD_LENGTH = 20;
++    private static final String LOWER = "abcdefghijkmnopqrstuvwxyz";
++    private static final String UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ";
++    private static final String DIGITS = "23456789";
++    private static final String SYMBOLS = "!@#$%^&*-_=+?";
++
++    private static boolean sWatching;
++    private static boolean sOfferOpen;
++    private static boolean sHoldSuggest;
++    private static @Nullable Tab sWatchedTab;
++
++    private PomeloPhone() {}
++
++    private static SharedPreferences prefs() {
++        return ContextUtils.getAppSharedPreferences();
++    }
++
++    private static String currentProfile() {
++        String value = prefs().getString(KEY_PROFILE, PROFILE_MAIN);
++        return PROFILE_SECOND.equals(value) ? PROFILE_SECOND : PROFILE_MAIN;
++    }
++
++    public static String profileTitle() {
++        return PROFILE_SECOND.equals(currentProfile()) ? "Profile: Second" : "Profile: Main";
++    }
++
++    public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (id == R.id.pomelo_profile) {
++            showProfiles(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_generate_password) {
++            Tab tab = activity.getActivityTab();
++            showPassword(activity, tab == null ? null : tab.getWebContents(), false);
++            return true;
++        }
++        if (id == R.id.pomelo_bookmark_search) {
++            showBookmarkSearch(activity);
++            return true;
++        }
++        return false;
++    }
++
++    /** Watches the current page for an empty password field and offers a generated password. */
++    public static void onPageFinished(Tab tab) {
++        if (tab == null || tab.getWebContents() == null) return;
++        sWatchedTab = tab;
++        sHoldSuggest = false;
++        if (sWatching) return;
++        sWatching = true;
++        watch();
++    }
++
++    private static void watch() {
++        new Handler(Looper.getMainLooper()).postDelayed(PomeloPhone::pollCurrent, WATCH_MS);
++    }
++
++    private static void pollCurrent() {
++        Tab tab = sWatchedTab;
++        if (tab == null) {
++            sWatching = false;
++            return;
++        }
++        Context context = tab.getContext();
++        if (!(context instanceof ChromeActivity)) {
++            sWatching = false;
++            sWatchedTab = null;
++            return;
++        }
++        ChromeActivity activity = (ChromeActivity) context;
++        if (activity.isFinishing() || activity.isDestroyed()) {
++            sWatching = false;
++            sWatchedTab = null;
++            return;
++        }
++        if (!activity.hasWindowFocus()) {
++            watch();
++            return;
++        }
++        Tab current = activity.getActivityTab();
++        if (current != null) {
++            tab = current;
++            sWatchedTab = tab;
++        }
++        WebContents webContents = tab.getWebContents();
++        if (webContents == null) {
++            watch();
++            return;
++        }
++        final Tab watched = tab;
++        PomeloTools.runOnPage(webContents, focusScript(), json -> onFocus(watched, json));
++        watch();
++    }
++
++    private static void onFocus(Tab tab, @Nullable String json) {
++        boolean empty = json != null && (json.contains("\"empty\"") || "empty".equals(json));
++        if (!empty) {
++            if (!sOfferOpen) sHoldSuggest = false;
++            return;
++        }
++        if (sHoldSuggest || sOfferOpen) return;
++        Context context = tab.getContext();
++        if (!(context instanceof ChromeActivity)) return;
++        ChromeActivity activity = (ChromeActivity) context;
++        if (activity.isFinishing() || activity.isDestroyed()) return;
++        WebContents webContents = tab.getWebContents();
++        if (webContents == null) return;
++        showPassword(activity, webContents, true);
++    }
++
++    private static void showProfiles(ChromeActivity activity) {
++        boolean second = PROFILE_SECOND.equals(currentProfile());
++        String other = second ? "Main" : "Second";
++        new AlertDialog.Builder(activity)
++                .setTitle("Browsing profile")
++                .setMessage(
++                        "This profile is "
++                                + (second ? "Second" : "Main")
++                                + ". Main and Second keep separate cookies, history, and site"
++                                + " data. Switching closes Pomelo. Open it again to use "
++                                + other
++                                + ". This is not an account.")
++                .setPositiveButton(
++                        "Use " + other,
++                        (dialog, which) ->
++                                switchProfile(activity, second ? PROFILE_MAIN : PROFILE_SECOND))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void switchProfile(ChromeActivity activity, String name) {
++        if (name.equals(currentProfile())) {
++            toast(activity, PROFILE_SECOND.equals(name) ? "Already using Second" : "Already using Main");
++            return;
++        }
++        if (!prefs().edit().putString(KEY_PROFILE, name).commit()) {
++            toast(activity, "Could not save the profile choice");
++            return;
++        }
++        try {
++            ProfileManagerUtils.flushPersistentDataForAllProfiles();
++        } catch (RuntimeException ignored) {
++            // The choice is already saved. A restart still picks it up.
++        }
++        try {
++            Context context = activity.getApplicationContext();
++            Intent launch =
++                    context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
++            if (launch != null) {
++                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
++                PendingIntent pending =
++                        PendingIntent.getActivity(
++                                context,
++                                48118,
++                                launch,
++                                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
++                AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
++                if (alarms != null) {
++                    alarms.setAndAllowWhileIdle(
++                            AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 500, pending);
++                }
++            }
++        } catch (RuntimeException ignored) {
++            // Relaunch is best-effort. The saved choice applies the next time Pomelo starts.
++        }
++        activity.finishAffinity();
++        android.os.Process.killProcess(android.os.Process.myPid());
++    }
++
++    private static void showPassword(
++            ChromeActivity activity, @Nullable WebContents webContents, boolean fromFocus) {
++        if (sOfferOpen || activity.isFinishing()) return;
++        sOfferOpen = true;
++        if (fromFocus) sHoldSuggest = true;
++        EditText field = new EditText(activity);
++        field.setSingleLine(true);
++        field.setInputType(
++                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
++        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
++        field.setText(generatePassword());
++        Button again = new Button(activity);
++        again.setText("New password");
++        again.setOnClickListener(view -> field.setText(generatePassword()));
++        LinearLayout layout = new LinearLayout(activity);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        int pad = (int) (activity.getResources().getDisplayMetrics().density * 16);
++        layout.setPadding(pad, pad, pad, 0);
++        layout.addView(field);
++        layout.addView(again);
++        AlertDialog dialog =
++                new AlertDialog.Builder(activity)
++                        .setTitle("Strong password")
++                        .setMessage("Copy it or fill the password field on this page.")
++                        .setView(layout)
++                        .setPositiveButton(
++                                "Fill",
++                                (d, which) ->
++                                        fillPassword(activity, webContents, field.getText().toString()))
++                        .setNeutralButton(
++                                "Copy",
++                                (d, which) -> copyPassword(activity, field.getText().toString()))
++                        .setNegativeButton(android.R.string.cancel, null)
++                        .create();
++        dialog.setOnDismissListener(d -> sOfferOpen = false);
++        dialog.show();
++    }
++
++    private static void copyPassword(ChromeActivity activity, String password) {
++        if (password.isEmpty()) {
++            toast(activity, "Password is empty");
++            return;
++        }
++        ClipboardManager clips =
++                (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
++        if (clips == null) {
++            toast(activity, "Could not copy the password");
++            return;
++        }
++        clips.setPrimaryClip(ClipData.newPlainText("Pomelo password", password));
++        toast(activity, "Password copied");
++    }
++
++    private static void fillPassword(
++            ChromeActivity activity, @Nullable WebContents webContents, String password) {
++        if (password.isEmpty()) {
++            toast(activity, "Password is empty");
++            return;
++        }
++        if (webContents == null || webContents.getMainFrame() == null) {
++            toast(activity, "No password field on this page");
++            return;
++        }
++        PomeloTools.runOnPage(
++                webContents,
++                fillScript(password),
++                json -> {
++                    if (json != null && (json.contains("\"ok\"") || "ok".equals(json))) {
++                        toast(activity, "Password filled");
++                    } else {
++                        toast(activity, "No password field on this page");
++                    }
++                });
++    }
++
++    static String generatePassword() {
++        String all = LOWER + UPPER + DIGITS + SYMBOLS;
++        SecureRandom random = new SecureRandom();
++        char[] out = new char[PASSWORD_LENGTH];
++        out[0] = LOWER.charAt(random.nextInt(LOWER.length()));
++        out[1] = UPPER.charAt(random.nextInt(UPPER.length()));
++        out[2] = DIGITS.charAt(random.nextInt(DIGITS.length()));
++        out[3] = SYMBOLS.charAt(random.nextInt(SYMBOLS.length()));
++        for (int i = 4; i < out.length; i++) {
++            out[i] = all.charAt(random.nextInt(all.length()));
++        }
++        for (int i = out.length - 1; i > 0; i--) {
++            int swap = random.nextInt(i + 1);
++            char tmp = out[i];
++            out[i] = out[swap];
++            out[swap] = tmp;
++        }
++        return new String(out);
++    }
++
++    /** A JavaScript string literal, including the surrounding quotes. */
++    static String jsString(String value) {
++        StringBuilder out = new StringBuilder(value.length() + 2);
++        out.append('"');
++        for (int i = 0; i < value.length(); i++) {
++            char c = value.charAt(i);
++            switch (c) {
++                case '\\':
++                    out.append("\\\\");
++                    break;
++                case '"':
++                    out.append("\\\"");
++                    break;
++                case '\n':
++                    out.append("\\n");
++                    break;
++                case '\r':
++                    out.append("\\r");
++                    break;
++                case '<':
++                    out.append("\\u003c");
++                    break;
++                case '\u2028':
++                    out.append("\\u2028");
++                    break;
++                case '\u2029':
++                    out.append("\\u2029");
++                    break;
++                default:
++                    if (c < 0x20) {
++                        out.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
++                    } else {
++                        out.append(c);
++                    }
++                    break;
++            }
++        }
++        out.append('"');
++        return out.toString();
++    }
++
++    static String focusScript() {
++        return "(function(){"
++                + "function isPw(el){if(!el||!el.tagName||el.tagName.toLowerCase()!=='input')return null;"
++                + "var type=(el.getAttribute('type')||'').toLowerCase();"
++                + "var ac=(el.getAttribute('autocomplete')||'').toLowerCase();"
++                + "if(type!=='password'&&ac!=='new-password'&&ac!=='current-password')return null;"
++                + "return el;}"
++                + "function walk(doc,depth){if(!doc||depth>8)return null;"
++                + "var found=isPw(doc.activeElement);if(found)return found;"
++                + "var frames=doc.querySelectorAll('iframe');"
++                + "for(var i=0;i<frames.length&&i<20;i++){try{var hit=walk(frames[i].contentDocument,depth+1);"
++                + "if(hit)return hit;}catch(e){}}return null;}"
++                + "function clear(doc,depth,keep){if(!doc||depth>8)return;"
++                + "var marked=doc.querySelectorAll('input[data-pomelo-pw]');"
++                + "for(var i=0;i<marked.length;i++){if(marked[i]!==keep)marked[i].removeAttribute('data-pomelo-pw');}"
++                + "var frames=doc.querySelectorAll('iframe');"
++                + "for(var j=0;j<frames.length&&j<20;j++){try{clear(frames[j].contentDocument,depth+1,keep);}catch(e){}}}"
++                + "var el=walk(document,0);if(!el)return '';"
++                + "clear(document,0,el);el.setAttribute('data-pomelo-pw','1');"
++                + "return el.value?'filled':'empty';})()";
++    }
++
++    static String fillScript(String password) {
++        return "(function(){var pw="
++                + jsString(password)
++                + ";"
++                + "function setVal(el){var view=el.ownerDocument&&el.ownerDocument.defaultView||window;"
++                + "var desc=Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype,'value');"
++                + "if(desc&&desc.set)desc.set.call(el,pw);else el.value=pw;"
++                + "el.dispatchEvent(new Event('input',{bubbles:true}));"
++                + "el.dispatchEvent(new Event('change',{bubbles:true}));}"
++                + "function find(doc,depth){if(!doc||depth>8)return null;"
++                + "var marked=doc.querySelector('input[data-pomelo-pw=\"1\"]');if(marked)return marked;"
++                + "var frames=doc.querySelectorAll('iframe');"
++                + "for(var i=0;i<frames.length&&i<20;i++){try{var hit=find(frames[i].contentDocument,depth+1);"
++                + "if(hit)return hit;}catch(e){}}return null;}"
++                + "function anyPw(doc,depth){if(!doc||depth>8)return null;"
++                + "var list=doc.querySelectorAll('input[type=\"password\"],input[autocomplete=\"new-password\"],input[autocomplete=\"current-password\"]');"
++                + "if(list.length)return list[0];"
++                + "var frames=doc.querySelectorAll('iframe');"
++                + "for(var i=0;i<frames.length&&i<20;i++){try{var hit=anyPw(frames[i].contentDocument,depth+1);"
++                + "if(hit)return hit;}catch(e){}}return null;}"
++                + "var el=find(document,0)||anyPw(document,0);if(!el)return 'none';"
++                + "try{el.focus();}catch(e){}"
++                + "setVal(el);return 'ok';})()";
++    }
++
++    private static void showBookmarkSearch(ChromeActivity activity) {
++        EditText input = new EditText(activity);
++        input.setSingleLine(true);
++        input.setHint("Title or URL");
++        input.setInputType(InputType.TYPE_CLASS_TEXT);
++        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
++        int pad = (int) (activity.getResources().getDisplayMetrics().density * 16);
++        input.setPadding(pad, pad, pad, 0);
++        new AlertDialog.Builder(activity)
++                .setTitle("Find bookmark")
++                .setView(input)
++                .setPositiveButton(
++                        "Search",
++                        (dialog, which) -> searchBookmarks(activity, input.getText().toString()))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void searchBookmarks(ChromeActivity activity, String query) {
++        String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
++        if (needle.isEmpty()) {
++            toast(activity, "Type part of a title or URL");
++            return;
++        }
++        Profile profile = bookmarkProfile(activity);
++        if (profile == null) {
++            toast(activity, "Bookmarks are not ready");
++            return;
++        }
++        BookmarkModel model = BookmarkModel.getForProfile(profile);
++        if (!model.isBookmarkModelLoaded()) {
++            boolean ready =
++                    model.finishLoadingBookmarkModel(
++                            () -> presentBookmarks(activity, model, needle));
++            if (!ready) toast(activity, "Loading bookmarks");
++            return;
++        }
++        presentBookmarks(activity, model, needle);
++    }
++
++    private static @Nullable Profile bookmarkProfile(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        Profile profile = tab == null ? null : tab.getProfile();
++        if (profile == null) {
++            if (!ProfileManager.isInitialized()) return null;
++            profile = ProfileManager.getLastUsedRegularProfile();
++        }
++        if (profile.isOffTheRecord()) profile = profile.getOriginalProfile();
++        return profile;
++    }
++
++    private static void presentBookmarks(
++            ChromeActivity activity, BookmarkModel model, String needle) {
++        if (activity.isFinishing() || activity.isDestroyed()) return;
++        if (!model.isBookmarkModelLoaded()) {
++            toast(activity, "Bookmarks are not ready");
++            return;
++        }
++        List<BookmarkItem> matches = findBookmarks(model, needle);
++        if (matches.isEmpty()) {
++            toast(activity, "No matching bookmarks");
++            return;
++        }
++        String[] labels = new String[matches.size()];
++        for (int i = 0; i < matches.size(); i++) {
++            labels[i] = bookmarkLabel(matches.get(i));
++        }
++        new AlertDialog.Builder(activity)
++                .setTitle(matches.size() == 1 ? "1 bookmark" : matches.size() + " bookmarks")
++                .setItems(labels, (dialog, which) -> openBookmark(activity, matches.get(which)))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static List<BookmarkItem> findBookmarks(BookmarkModel model, String needle) {
++        List<BookmarkItem> out = new ArrayList<>();
++        Set<BookmarkId> seen = new HashSet<>();
++        int[] nodes = new int[] {0};
++        collect(model, model.getRootFolderId(), needle, out, seen, nodes, 0);
++        collect(model, model.getLocalOrSyncableReadingListFolder(), needle, out, seen, nodes, 0);
++        collect(model, model.getAccountReadingListFolder(), needle, out, seen, nodes, 0);
++        collect(model, model.getAccountMobileFolderId(), needle, out, seen, nodes, 0);
++        collect(model, model.getAccountDesktopFolderId(), needle, out, seen, nodes, 0);
++        collect(model, model.getAccountOtherFolderId(), needle, out, seen, nodes, 0);
++        collect(model, model.getPartnerFolderId(), needle, out, seen, nodes, 0);
++        if (out.size() >= MAX_RESULTS) return out;
++        try {
++            for (BookmarkId id : model.searchBookmarks(needle, MAX_RESULTS)) {
++                if (out.size() >= MAX_RESULTS) break;
++                if (id == null || !seen.add(id)) continue;
++                BookmarkItem item = model.getBookmarkById(id);
++                if (item == null || item.isFolder()) continue;
++                if (matches(item, needle)) out.add(item);
++            }
++        } catch (RuntimeException ignored) {
++            // The tree walk already recorded literal title and URL matches.
++        }
++        return out;
++    }
++
++    private static void collect(
++            BookmarkModel model,
++            @Nullable BookmarkId folder,
++            String needle,
++            List<BookmarkItem> out,
++            Set<BookmarkId> seen,
++            int[] nodes,
++            int depth) {
++        if (folder == null || depth > 12 || out.size() >= MAX_RESULTS || nodes[0] >= MAX_NODES) {
++            return;
++        }
++        if (!seen.add(folder)) return;
++        List<BookmarkId> children = model.getChildIds(folder);
++        if (children == null) return;
++        for (BookmarkId child : children) {
++            if (out.size() >= MAX_RESULTS || nodes[0] >= MAX_NODES) return;
++            if (child == null) continue;
++            nodes[0]++;
++            BookmarkItem item = model.getBookmarkById(child);
++            if (item == null) continue;
++            if (item.isFolder()) {
++                collect(model, child, needle, out, seen, nodes, depth + 1);
++                continue;
++            }
++            if (matches(item, needle) && seen.add(child)) out.add(item);
++        }
++    }
++
++    private static boolean matches(BookmarkItem item, String needle) {
++        String title = item.getTitle() == null ? "" : item.getTitle().toLowerCase(Locale.ROOT);
++        GURL url = item.getUrl();
++        String spec = url == null ? "" : url.getSpec().toLowerCase(Locale.ROOT);
++        String hay = title + "\n" + spec;
++        if (hay.contains(needle)) return true;
++        String[] parts = needle.split("\\s+");
++        if (parts.length < 2) return false;
++        boolean any = false;
++        for (String part : parts) {
++            if (part.isEmpty()) continue;
++            any = true;
++            if (!hay.contains(part)) return false;
++        }
++        return any;
++    }
++
++    private static String bookmarkLabel(BookmarkItem item) {
++        String title = item.getTitle() == null ? "" : item.getTitle().trim();
++        GURL url = item.getUrl();
++        String spec = url == null ? "" : url.getSpec();
++        String shown = title.isEmpty() ? spec : title + " - " + spec;
++        if (shown.isEmpty()) shown = "(bookmark)";
++        if (shown.length() > 80) shown = shown.substring(0, 77) + "...";
++        return shown;
++    }
++
++    private static void openBookmark(ChromeActivity activity, BookmarkItem item) {
++        Tab tab = activity.getActivityTab();
++        GURL url = item.getUrl();
++        if (tab == null || url == null || url.getSpec().isEmpty()) {
++            toast(activity, "No tab open");
++            return;
++        }
++        tab.loadUrl(new LoadUrlParams(url.getSpec()));
++    }
++
++    private static void toast(Context context, String message) {
++        Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+index 9ba8054..e8eb8a0 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+@@ -95,6 +95,7 @@ public class PomeloTools {
+         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+         if (PomeloMore.handleMenuAction(activity, id)) return true;
+         if (PomeloFive.handleMenuAction(activity, id)) return true;
++        if (PomeloPhone.handleMenuAction(activity, id)) return true;
+         if (id == R.id.pomelo_float_video) {
+             floatVideo(activity);
+             return true;
+@@ -137,6 +138,7 @@ public class PomeloTools {
+         if (webContents == null) return;
+         PomeloMore.applyCustomUserAgent(tab);
+         PomeloFive.onPageFinished(tab);
++        PomeloPhone.onPageFinished(tab);
+         String code = enabledUserscriptSource();
+         if (code.isEmpty()) return;
+         runOnPage(webContents, code, null);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index f22f41c..1d6df46 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+ import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloPhone;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+@@ -321,6 +322,13 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
+         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
+         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
++        ListItem profile = pomeloItem(R.id.pomelo_profile, R.string.menu_pomelo_profile);
++        PomeloTools.retitle(profile, PomeloPhone.profileTitle());
++        items.add(profile);
++        items.add(
++                pomeloItem(
++                        R.id.pomelo_generate_password, R.string.menu_pomelo_generate_password));
++        items.add(pomeloItem(R.id.pomelo_bookmark_search, R.string.menu_pomelo_bookmark_search));
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 704304b..5c48078 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
+         Edge swipe
+       </message>
++      <message name="IDS_MENU_POMELO_PROFILE" desc="Menu item that switches to a separate browsing profile. [CHAR_LIMIT=27]">
++        Browsing profile
++      </message>
++      <message name="IDS_MENU_POMELO_GENERATE_PASSWORD" desc="Menu item that suggests a strong password. [CHAR_LIMIT=27]">
++        Generate password
++      </message>
++      <message name="IDS_MENU_POMELO_BOOKMARK_SEARCH" desc="Menu item that finds a bookmark by title or URL. [CHAR_LIMIT=27]">
++        Find bookmark
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
