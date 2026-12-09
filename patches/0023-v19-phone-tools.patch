@@ -1,0 +1,601 @@
+Pomelo v19 on top of the v9 series.
+
+Save as PDF prints the current page. Save uses Android's print framework,
+where Save as PDF writes the file. Share exports a PDF through Chromium's
+print pipeline and opens the share sheet. Mute tab toggles audio on the
+current tab, and the menu label shows whether that tab is muted. Remember
+zoom stores each site's zoom in Chromium's host zoom map and restores it
+on a later visit. No fake sync identity.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 3ad62b7..8b37b41 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1017,6 +1017,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
++  "java/src/org/chromium/chrome/browser/pomelo/PomeloNineteen.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 26ba319..27b4e20 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -63,11 +63,13 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_group_strip" />
+     <item type="id" name="pomelo_incognito_lock" />
+     <item type="id" name="pomelo_media" />
++    <item type="id" name="pomelo_mute_tab" />
+     <item type="id" name="pomelo_navigate_back" />
+     <item type="id" name="pomelo_navigate_forward" />
+     <item type="id" name="pomelo_notes" />
+     <item type="id" name="pomelo_reader" />
+     <item type="id" name="pomelo_reader_look" />
++    <item type="id" name="pomelo_remember_zoom" />
+     <item type="id" name="pomelo_save_pdf" />
+     <item type="id" name="pomelo_sessions" />
+     <item type="id" name="pomelo_split_root" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java
+index f887a88..97e6bcb 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java
+@@ -21,7 +21,6 @@ import org.chromium.chrome.browser.desktop_site.DesktopSiteUtils;
+ import org.chromium.chrome.browser.dom_distiller.DomDistillerServiceFactory;
+ import org.chromium.chrome.browser.dom_distiller.ReaderModeManager;
+ import org.chromium.chrome.browser.preferences.Pref;
+-import org.chromium.chrome.browser.printing.PrintHelper;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.chrome.browser.tabmodel.TabCreatorUtil;
+@@ -64,10 +63,6 @@ public class PomeloMore {
+             if (tab != null) TranslateBridge.translateTabWhenReady(tab);
+             return true;
+         }
+-        if (id == R.id.pomelo_save_pdf) {
+-            if (!PrintHelper.printTab(tab)) toast(activity, "Can't print this page");
+-            return true;
+-        }
+         if (id == R.id.pomelo_force_zoom) {
+             toggleForceZoom(activity, tab);
+             return true;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloNineteen.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloNineteen.java
+new file mode 100644
+index 0000000..9850ab0
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloNineteen.java
+@@ -0,0 +1,451 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.pomelo;
++
++import android.content.ActivityNotFoundException;
++import android.content.ClipData;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.net.Uri;
++import android.os.CancellationSignal;
++import android.os.ParcelFileDescriptor;
++import android.print.PageRange;
++import android.print.PrintAttributes;
++import android.print.PrintDocumentAdapter;
++import android.print.PrintDocumentInfo;
++import android.widget.Button;
++import android.widget.CheckBox;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AlertDialog;
++import androidx.core.content.FileProvider;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.printing.PrintHelper;
++import org.chromium.chrome.browser.printing.TabPrinter;
++import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.content_public.browser.HostZoomMap;
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.printing.PrintDocumentAdapterWrapper;
++import org.chromium.printing.PrintDocumentAdapterWrapper.LayoutResultCallbackWrapper;
++import org.chromium.printing.PrintDocumentAdapterWrapper.PdfGenerator;
++import org.chromium.printing.PrintDocumentAdapterWrapper.WriteResultCallbackWrapper;
++import org.chromium.printing.PrintManagerDelegate;
++import org.chromium.printing.PrintingController;
++import org.chromium.printing.PrintingControllerImpl;
++import org.chromium.ui.base.WindowAndroid;
++
++import java.io.File;
++import java.io.IOException;
++import java.util.Map;
++
++/**
++ * Phone tools that sit on APIs already in this tree: Android printing, Chromium's PDF export, tab
++ * audio mute, and the per-host zoom map.
++ */
++@NullMarked
++public class PomeloNineteen {
++    private static final String KEY_REMEMBER_ZOOM = "pomelo_remember_zoom";
++    private static final double ZOOM_EPSILON = 0.05;
++
++    private PomeloNineteen() {}
++
++    private static SharedPreferences prefs() {
++        return ContextUtils.getAppSharedPreferences();
++    }
++
++    public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (id == R.id.pomelo_save_pdf) {
++            savePdf(activity, activity.getActivityTab());
++            return true;
++        }
++        if (id == R.id.pomelo_mute_tab) {
++            toggleMute(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_remember_zoom) {
++            showZoom(activity);
++            return true;
++        }
++        return false;
++    }
++
++    /** Re-applies a host zoom Chromium already stored, when this setting is on. */
++    public static void onPageFinished(Tab tab) {
++        if (!rememberZoom()) return;
++        WebContents webContents = liveContents(tab);
++        if (webContents == null) return;
++        String host = hostOf(tab);
++        if (host == null) return;
++        Profile profile = tab.getProfile();
++        Map<String, Double> levels = HostZoomMap.getAllHostZoomLevels(profile);
++        if (levels == null) return;
++        Double stored = levels.get(host);
++        double current = HostZoomMap.getZoomLevel(webContents);
++        double fallback = HostZoomMap.getDefaultZoomLevel(profile);
++        if (stored == null) {
++            // A zoom set through Chrome's own control is already in the page. Keep it in the
++            // same host map instead of a second store.
++            if (Math.abs(current - fallback) > ZOOM_EPSILON) {
++                HostZoomMap.setZoomLevelForHost(profile, host, current);
++            }
++            return;
++        }
++        // HostZoomMap restores on navigation. If this load is still at the default, apply the
++        // stored host level once.
++        if (Math.abs(current - fallback) <= ZOOM_EPSILON
++                && Math.abs(stored - fallback) > ZOOM_EPSILON) {
++            HostZoomMap.setZoomLevel(webContents, stored);
++        }
++    }
++
++    public static String muteTitle(@Nullable Tab tab) {
++        WebContents webContents = liveContents(tab);
++        boolean muted = webContents != null && webContents.isAudioMuted();
++        return muted ? "Mute tab: muted" : "Mute tab: unmuted";
++    }
++
++    public static String rememberTitle() {
++        return rememberZoom() ? "Remember zoom: on" : "Remember zoom: off";
++    }
++
++    private static boolean rememberZoom() {
++        return prefs().getBoolean(KEY_REMEMBER_ZOOM, true);
++    }
++
++    private static void savePdf(ChromeActivity activity, @Nullable Tab tab) {
++        if (tab == null || !tab.isInitialized()) {
++            toast(activity, "Can't print this page");
++            return;
++        }
++        new AlertDialog.Builder(activity)
++                .setTitle("Save as PDF")
++                .setMessage(
++                        "Save opens Android's print dialog. Choose Save as PDF there to write the"
++                                + " file. Share exports a PDF through Chromium and opens the share"
++                                + " sheet.")
++                .setPositiveButton(
++                        "Save",
++                        (dialog, which) -> {
++                            if (!PrintHelper.printTab(tab)) {
++                                toast(activity, "Can't print this page");
++                            }
++                        })
++                .setNeutralButton("Share", (dialog, which) -> sharePdf(activity, tab))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    /**
++     * Drives Chromium's print pipeline into a cache file, then shares that PDF. The system print
++     * callbacks are not constructable outside the framework, so this uses the generator the print
++     * session already built.
++     */
++    private static void sharePdf(ChromeActivity activity, Tab tab) {
++        WebContents webContents = liveContents(tab);
++        WindowAndroid window = tab.getWindowAndroid();
++        if (webContents == null || window == null) {
++            toast(activity, "Can't print this page");
++            return;
++        }
++        PrintingController controller = PrintingControllerImpl.getInstance(window);
++        if (controller == null || controller.isBusy()) {
++            toast(activity, "Already printing");
++            return;
++        }
++        File dir = new File(activity.getCacheDir(), "pdfs");
++        if (!dir.isDirectory() && !dir.mkdirs()) {
++            toast(activity, "Can't print this page");
++            return;
++        }
++        deleteOldPdfs(dir);
++        File file = new File(dir, "pomelo-" + System.currentTimeMillis() + ".pdf");
++        final ParcelFileDescriptor pfd;
++        try {
++            pfd =
++                    ParcelFileDescriptor.open(
++                            file,
++                            ParcelFileDescriptor.MODE_CREATE
++                                    | ParcelFileDescriptor.MODE_TRUNCATE
++                                    | ParcelFileDescriptor.MODE_READ_WRITE);
++        } catch (IOException e) {
++            toast(activity, "Can't print this page");
++            return;
++        }
++        PrintAttributes attributes =
++                new PrintAttributes.Builder()
++                        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
++                        .setResolution(new PrintAttributes.Resolution("pomelo", "pdf", 300, 300))
++                        .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
++                        .build();
++        controller.startPrint(
++                new TabPrinter(tab),
++                new PrintManagerDelegate() {
++                    private boolean mFinished;
++                    private boolean mHandedOff;
++
++                    @Override
++                    public boolean print(
++                            String printJobName,
++                            PrintDocumentAdapter documentAdapter,
++                            @Nullable PrintAttributes ignored) {
++                        if (!(documentAdapter instanceof PrintDocumentAdapterWrapper)) {
++                            closeQuietly(pfd);
++                            toast(activity, "Can't print this page");
++                            return false;
++                        }
++                        PdfGenerator generator =
++                                ((PrintDocumentAdapterWrapper) documentAdapter).getPdfGenerator();
++                        try {
++                            generator.onStart();
++                            generator.onLayout(
++                                    null,
++                                    attributes,
++                                    new CancellationSignal(),
++                                    new LayoutResultCallbackWrapper() {
++                                        @Override
++                                        public void onLayoutFinished(
++                                                PrintDocumentInfo info, boolean changed) {
++                                            mHandedOff = true;
++                                            generator.onWrite(
++                                                    new PageRange[] {PageRange.ALL_PAGES},
++                                                    pfd,
++                                                    new CancellationSignal(),
++                                                    new WriteResultCallbackWrapper() {
++                                                        @Override
++                                                        public void onWriteFinished(
++                                                                PageRange[] pages) {
++                                                            finish(generator);
++                                                            offerShare(activity, tab, file);
++                                                        }
++
++                                                        @Override
++                                                        public void onWriteFailed(
++                                                                @Nullable CharSequence error) {
++                                                            finish(generator);
++                                                            toast(activity, "Can't print this page");
++                                                        }
++
++                                                        @Override
++                                                        public void onWriteCancelled() {
++                                                            finish(generator);
++                                                        }
++                                                    });
++                                        }
++
++                                        @Override
++                                        public void onLayoutFailed(@Nullable CharSequence error) {
++                                            if (!mHandedOff) closeQuietly(pfd);
++                                            finish(generator);
++                                            toast(activity, "Can't print this page");
++                                        }
++
++                                        @Override
++                                        public void onLayoutCancelled() {
++                                            if (!mHandedOff) closeQuietly(pfd);
++                                            finish(generator);
++                                        }
++                                    },
++                                    null);
++                            return true;
++                        } catch (RuntimeException e) {
++                            if (!mHandedOff) closeQuietly(pfd);
++                            finish(generator);
++                            toast(activity, "Can't print this page");
++                            return false;
++                        }
++                    }
++
++                    private void finish(PdfGenerator generator) {
++                        if (mFinished) return;
++                        mFinished = true;
++                        generator.onFinish();
++                    }
++                });
++    }
++
++    private static void offerShare(ChromeActivity activity, Tab tab, File file) {
++        if (activity.isFinishing() || activity.isDestroyed()) return;
++        if (!file.isFile() || file.length() <= 0) {
++            toast(activity, "Can't print this page");
++            return;
++        }
++        Uri uri;
++        try {
++            uri =
++                    FileProvider.getUriForFile(
++                            activity, activity.getPackageName() + ".FileProvider", file);
++        } catch (IllegalArgumentException e) {
++            toast(activity, "Can't print this page");
++            return;
++        }
++        Intent send = new Intent(Intent.ACTION_SEND);
++        send.setType("application/pdf");
++        send.putExtra(Intent.EXTRA_STREAM, uri);
++        String title = tab.getTitle();
++        if (title != null && !title.isEmpty()) {
++            send.putExtra(Intent.EXTRA_SUBJECT, title);
++        }
++        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
++        send.setClipData(ClipData.newUri(activity.getContentResolver(), "pdf", uri));
++        Intent chooser = Intent.createChooser(send, "Share PDF");
++        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
++        try {
++            activity.startActivity(chooser);
++        } catch (ActivityNotFoundException e) {
++            toast(activity, "Can't print this page");
++        }
++    }
++
++    private static void toggleMute(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        WebContents webContents = liveContents(tab);
++        if (webContents == null) {
++            toast(activity, "No page to mute");
++            return;
++        }
++        boolean muted = !webContents.isAudioMuted();
++        webContents.setAudioMuted(muted);
++        toast(activity, muted ? "Tab muted" : "Tab unmuted");
++    }
++
++    private static void showZoom(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        WebContents webContents = liveContents(tab);
++        if (tab == null || webContents == null) {
++            toast(activity, "No page to zoom");
++            return;
++        }
++        TextView label = new TextView(activity);
++        int pad = (int) (activity.getResources().getDisplayMetrics().density * 16);
++        label.setPadding(pad, pad, pad, pad / 2);
++        label.setText(zoomLabel(webContents));
++        CheckBox remember = new CheckBox(activity);
++        remember.setText("Remember for this site");
++        remember.setChecked(rememberZoom());
++        remember.setOnCheckedChangeListener(
++                (button, checked) -> {
++                    prefs().edit().putBoolean(KEY_REMEMBER_ZOOM, checked).apply();
++                    if (checked) persistZoom(tab);
++                });
++        LinearLayout layout = new LinearLayout(activity);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        layout.addView(label);
++        layout.addView(remember);
++        AlertDialog dialog =
++                new AlertDialog.Builder(activity)
++                        .setTitle("Remember zoom")
++                        .setMessage("Site zoom is stored in Chromium's host zoom list.")
++                        .setView(layout)
++                        .setNegativeButton("Smaller", null)
++                        .setNeutralButton("Larger", null)
++                        .setPositiveButton(android.R.string.ok, null)
++                        .create();
++        dialog.setOnShowListener(
++                shown -> {
++                    @Nullable Button smaller = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
++                    @Nullable Button larger = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
++                    if (smaller != null) {
++                        smaller.setOnClickListener(
++                                v -> adjustZoom(tab, true, label, remember.isChecked()));
++                    }
++                    if (larger != null) {
++                        larger.setOnClickListener(
++                                v -> adjustZoom(tab, false, label, remember.isChecked()));
++                    }
++                });
++        dialog.show();
++    }
++
++    private static void adjustZoom(Tab tab, boolean decrease, TextView label, boolean remember) {
++        WebContents webContents = liveContents(tab);
++        if (webContents == null) return;
++        double next = adjacentZoom(HostZoomMap.getZoomLevel(webContents), decrease);
++        HostZoomMap.setZoomLevel(webContents, next);
++        label.setText(zoomLabel(webContents));
++        if (remember) persistZoom(tab);
++    }
++
++    private static void persistZoom(Tab tab) {
++        WebContents webContents = liveContents(tab);
++        String host = hostOf(tab);
++        if (webContents == null || host == null) return;
++        HostZoomMap.setZoomLevelForHost(
++                tab.getProfile(), host, HostZoomMap.getZoomLevel(webContents));
++    }
++
++    private static double adjacentZoom(double current, boolean decrease) {
++        double[] steps = HostZoomMap.AVAILABLE_ZOOM_FACTORS;
++        if (decrease) {
++            double next = steps[0];
++            for (int i = steps.length - 1; i >= 0; i--) {
++                if (steps[i] < current - 0.01) {
++                    next = steps[i];
++                    break;
++                }
++            }
++            return next;
++        }
++        double next = steps[steps.length - 1];
++        for (double step : steps) {
++            if (step > current + 0.01) {
++                next = step;
++                break;
++            }
++        }
++        return next;
++    }
++
++    private static String zoomLabel(WebContents webContents) {
++        double level = HostZoomMap.getZoomLevel(webContents);
++        int percent = (int) Math.round(100.0 * Math.pow(1.2, level));
++        return "Zoom " + percent + "%";
++    }
++
++    private static @Nullable String hostOf(Tab tab) {
++        String host = tab.getUrl().getHost();
++        if (host == null || host.isEmpty()) return null;
++        return host;
++    }
++
++    private static @Nullable WebContents liveContents(@Nullable Tab tab) {
++        if (tab == null) return null;
++        WebContents webContents = tab.getWebContents();
++        if (webContents == null || webContents.isDestroyed()) return null;
++        return webContents;
++    }
++
++    private static void deleteOldPdfs(File dir) {
++        File[] children = dir.listFiles();
++        if (children == null) return;
++        long cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
++        for (File child : children) {
++            String name = child.getName();
++            if (name.startsWith("pomelo-")
++                    && name.endsWith(".pdf")
++                    && child.lastModified() < cutoff) {
++                child.delete();
++            }
++        }
++    }
++
++    private static void closeQuietly(ParcelFileDescriptor pfd) {
++        try {
++            pfd.close();
++        } catch (IOException ignored) {
++        }
++    }
++
++    private static void toast(ChromeActivity activity, String message) {
++        Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+index 9ba8054..3985d02 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+@@ -92,6 +92,7 @@ public class PomeloTools {
+     }
+ 
+     public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (PomeloNineteen.handleMenuAction(activity, id)) return true;
+         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+         if (PomeloMore.handleMenuAction(activity, id)) return true;
+         if (PomeloFive.handleMenuAction(activity, id)) return true;
+@@ -137,6 +138,7 @@ public class PomeloTools {
+         if (webContents == null) return;
+         PomeloMore.applyCustomUserAgent(tab);
+         PomeloFive.onPageFinished(tab);
++        PomeloNineteen.onPageFinished(tab);
+         String code = enabledUserscriptSource();
+         if (code.isEmpty()) return;
+         runOnPage(webContents, code, null);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index f22f41c..d0687f9 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+ import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloNineteen;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+@@ -321,6 +322,13 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
+         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
+         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
++        ListItem mute = pomeloItem(R.id.pomelo_mute_tab, R.string.menu_pomelo_mute_tab);
++        PomeloTools.retitle(mute, PomeloNineteen.muteTitle(mTabModelSelector.getCurrentTab()));
++        items.add(mute);
++        ListItem remember =
++                pomeloItem(R.id.pomelo_remember_zoom, R.string.menu_pomelo_remember_zoom);
++        PomeloTools.retitle(remember, PomeloNineteen.rememberTitle());
++        items.add(remember);
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 704304b..a72b0c8 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4584,6 +4584,12 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
+         Edge swipe
+       </message>
++      <message name="IDS_MENU_POMELO_MUTE_TAB" desc="Menu item that mutes or unmutes audio on the current tab. The label shows whether the tab is muted. [CHAR_LIMIT=27]">
++        Mute tab
++      </message>
++      <message name="IDS_MENU_POMELO_REMEMBER_ZOOM" desc="Menu item for remembering the zoom level of each site. [CHAR_LIMIT=27]">
++        Remember zoom
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
+diff --git a/printing/android/java/src/org/chromium/printing/PrintDocumentAdapterWrapper.java b/printing/android/java/src/org/chromium/printing/PrintDocumentAdapterWrapper.java
+index 2baa75f..556d9ad 100644
+--- a/printing/android/java/src/org/chromium/printing/PrintDocumentAdapterWrapper.java
++++ b/printing/android/java/src/org/chromium/printing/PrintDocumentAdapterWrapper.java
+@@ -32,6 +32,14 @@ public class PrintDocumentAdapterWrapper extends PrintDocumentAdapter {
+         mPdfGenerator = pdfGenerator;
+     }
+ 
++    /**
++     * The generator the print session uses to write a PDF. Callers outside the print framework
++     * cannot construct the framework result callbacks, so they drive this generator directly.
++     */
++    public PdfGenerator getPdfGenerator() {
++        return mPdfGenerator;
++    }
++
+     public interface PdfGenerator {
+         void onStart();
+ 
