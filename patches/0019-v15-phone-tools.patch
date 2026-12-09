@@ -1,0 +1,765 @@
+Pomelo v15 on top of the v9 series.
+
+Fingerprint protection is a setting, off by default. While it is off, pages
+keep normal canvas, WebGL, and audio readback. While it is on, each http(s)
+document installs an original script when its window object is cleared, before
+the page's own scripts. The script perturbs canvas readback, reports a generic
+WebGL vendor and renderer, and perturbs analyser data. The visible canvas is
+left alone.
+
+More tools opens Chromium's site page for the current http(s) site. That page
+lists cookies and site data and can clear them.
+
+Stripping tracking parameters is a setting, off by default. While it is on,
+GET and HEAD document navigations drop utm_*, fbclid, gclid, and a short
+original list of similar click ids. POST navigations are left unchanged.
+While it is off, query strings are not modified.
+
+Dedicated-worker and service-worker canvas reads are not wrapped. No fake
+sync identity.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 3ad62b7..a7cccb6 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1017,6 +1017,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
++  "java/src/org/chromium/chrome/browser/pomelo/PomeloPrivacy.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 26ba319..287df95 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -58,6 +58,7 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_easylist" />
+     <item type="id" name="pomelo_edge_swipe" />
+     <item type="id" name="pomelo_filters" />
++    <item type="id" name="pomelo_fingerprint" />
+     <item type="id" name="pomelo_float_video" />
+     <item type="id" name="pomelo_force_zoom" />
+     <item type="id" name="pomelo_group_strip" />
+@@ -70,7 +71,9 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_reader_look" />
+     <item type="id" name="pomelo_save_pdf" />
+     <item type="id" name="pomelo_sessions" />
++    <item type="id" name="pomelo_site_data" />
+     <item type="id" name="pomelo_split_root" />
++    <item type="id" name="pomelo_strip_tracking" />
+     <item type="id" name="pomelo_sync_now" />
+     <item type="id" name="pomelo_sync_server" />
+     <item type="id" name="pomelo_tab_group" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPrivacy.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPrivacy.java
+new file mode 100644
+index 0000000..5287949
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPrivacy.java
+@@ -0,0 +1,111 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.pomelo;
++
++import android.content.SharedPreferences;
++import android.widget.Toast;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.components.browser_ui.site_settings.SingleWebsiteSettings;
++import org.chromium.url.GURL;
++
++/**
++ * Privacy controls for the current page: optional fingerprint reduction, optional removal of
++ * common tracking parameters from navigations, and the Chromium site-data page for this site.
++ *
++ * <p>The preference keys match the values ContentUtils reports to native code. Fingerprint
++ * reduction stays off until the user turns it on, so canvas and WebGL readback are unchanged for
++ * pages loaded with the setting off.
++ */
++@NullMarked
++public class PomeloPrivacy {
++    /** Shared with ContentUtils.isPomeloReduceFingerprintingEnabled. */
++    static final String KEY_FINGERPRINT = "pomelo_reduce_fingerprinting";
++
++    /** Shared with ContentUtils.isPomeloStripTrackingEnabled. Default off. */
++    static final String KEY_TRACKING = "pomelo_strip_tracking";
++
++    private PomeloPrivacy() {}
++
++    private static SharedPreferences prefs() {
++        return ContextUtils.getAppSharedPreferences();
++    }
++
++    public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (id == R.id.pomelo_fingerprint) {
++            boolean next = !prefs().getBoolean(KEY_FINGERPRINT, false);
++            prefs().edit().putBoolean(KEY_FINGERPRINT, next).apply();
++            reloadHttp(activity);
++            toast(
++                    activity,
++                    next ? "Fingerprint protection on" : "Fingerprint protection off");
++            return true;
++        }
++        if (id == R.id.pomelo_strip_tracking) {
++            boolean next = !prefs().getBoolean(KEY_TRACKING, false);
++            prefs().edit().putBoolean(KEY_TRACKING, next).apply();
++            if (next) reloadHttp(activity);
++            toast(activity, next ? "Tracking parameters removed" : "Tracking parameters kept");
++            return true;
++        }
++        if (id == R.id.pomelo_site_data) {
++            showSiteData(activity);
++            return true;
++        }
++        return false;
++    }
++
++    public static String fingerprintTitle() {
++        return prefs().getBoolean(KEY_FINGERPRINT, false)
++                ? "Fingerprinting: on"
++                : "Fingerprinting: off";
++    }
++
++    public static String trackingTitle() {
++        return prefs().getBoolean(KEY_TRACKING, false)
++                ? "Tracking links: strip"
++                : "Tracking links: keep";
++    }
++
++    private static void showSiteData(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        if (tab == null) {
++            toast(activity, "No page open");
++            return;
++        }
++        GURL url = tab.getUrl();
++        String scheme = url.getScheme();
++        if (!"http".equals(scheme) && !"https".equals(scheme)) {
++            toast(activity, "This page has no site data");
++            return;
++        }
++        try {
++            SettingsNavigationFactory.createSettingsNavigation(activity)
++                    .startSettings(
++                            activity,
++                            SingleWebsiteSettings.class,
++                            SingleWebsiteSettings.createFragmentArgsForSite(url.getSpec()));
++        } catch (RuntimeException e) {
++            toast(activity, "Can't open site data");
++        }
++    }
++
++    private static void reloadHttp(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        if (tab == null) return;
++        GURL url = tab.getUrl();
++        String scheme = url.getScheme();
++        if ("http".equals(scheme) || "https".equals(scheme)) tab.reload();
++    }
++
++    private static void toast(ChromeActivity activity, String message) {
++        Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+index 9ba8054..d79a3dc 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+@@ -95,6 +95,7 @@ public class PomeloTools {
+         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+         if (PomeloMore.handleMenuAction(activity, id)) return true;
+         if (PomeloFive.handleMenuAction(activity, id)) return true;
++        if (PomeloPrivacy.handleMenuAction(activity, id)) return true;
+         if (id == R.id.pomelo_float_video) {
+             floatVideo(activity);
+             return true;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index f22f41c..643ac02 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+ import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloPrivacy;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+@@ -321,6 +322,15 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
+         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
+         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
++        ListItem fingerprint =
++                pomeloItem(R.id.pomelo_fingerprint, R.string.menu_pomelo_fingerprint);
++        PomeloTools.retitle(fingerprint, PomeloPrivacy.fingerprintTitle());
++        items.add(fingerprint);
++        ListItem tracking =
++                pomeloItem(R.id.pomelo_strip_tracking, R.string.menu_pomelo_strip_tracking);
++        PomeloTools.retitle(tracking, PomeloPrivacy.trackingTitle());
++        items.add(tracking);
++        items.add(pomeloItem(R.id.pomelo_site_data, R.string.menu_pomelo_site_data));
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git a/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java b/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
+index e55c8cc..cb4272e 100644
+--- a/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
++++ b/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
+@@ -74,6 +74,25 @@ public class ContentUtils {
+         return rules == null ? "" : rules;
+     }
+ 
++    /**
++     * Pomelo fingerprint reduction. The key matches PomeloPrivacy.KEY_FINGERPRINT. Off unless the
++     * user turns it on, so pages keep normal canvas and WebGL readback.
++     */
++    @CalledByNative
++    public static boolean isPomeloReduceFingerprintingEnabled() {
++        return ContextUtils.getAppSharedPreferences()
++                .getBoolean("pomelo_reduce_fingerprinting", false);
++    }
++
++    /**
++     * Pomelo tracking-parameter stripping. The key matches PomeloPrivacy.KEY_TRACKING. Off unless
++     * the user turns it on, so navigations keep their query strings.
++     */
++    @CalledByNative
++    public static boolean isPomeloStripTrackingEnabled() {
++        return ContextUtils.getAppSharedPreferences().getBoolean("pomelo_strip_tracking", false);
++    }
++
+     /** Absolute path of a downloaded EasyList-style file, or empty. */
+     @CalledByNative
+     @JniType("std::string")
+diff --git a/chrome/browser/android/pomelo/pomelo_request_throttle.cc b/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+index 868717b..5e7c24e 100644
+--- a/chrome/browser/android/pomelo/pomelo_request_throttle.cc
++++ b/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+@@ -422,6 +422,108 @@ void RememberMedia(const GURL& url) {
+   }
+ }
+ 
++bool IsTrackingParam(std::string_view name) {
++  if (name.empty()) {
++    return false;
++  }
++  if (base::StartsWith(name, "utm_", base::CompareCase::INSENSITIVE_ASCII)) {
++    return true;
++  }
++  // Click ids and campaign parameters that show up on normal navigations.
++  // This list is original. It is not a copy of a filter-list project.
++  static constexpr std::string_view kNames[] = {
++      "_ga",        "_gl",         "_hsenc",    "_hsmi",     "dclid",
++      "fb_action_ids", "fb_action_types", "fb_source", "fbclid", "gbraid",
++      "gclid",      "gclsrc",      "igsh",      "igshid",    "mc_cid",
++      "mc_eid",     "mkt_tok",     "msclkid",   "srsltid",   "ttclid",
++      "twclid",     "wbraid",      "yclid",
++  };
++  for (std::string_view candidate : kNames) {
++    if (base::EqualsCaseInsensitiveASCII(name, candidate)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++bool IsNavigationDestination(network::mojom::RequestDestination destination) {
++  using network::mojom::RequestDestination;
++  return destination == RequestDestination::kDocument ||
++         destination == RequestDestination::kIframe ||
++         destination == RequestDestination::kFrame ||
++         destination == RequestDestination::kFencedframe;
++}
++
++bool IsSafeNavigationMethod(std::string_view method) {
++  return base::EqualsCaseInsensitiveASCII(method, "GET") ||
++         base::EqualsCaseInsensitiveASCII(method, "HEAD");
++}
++
++// Drops known tracking parameters. Returns |url| unchanged when none match, so
++// a navigation with the setting off never reaches this and a navigation with
++// the setting on is untouched when the query has no tracking keys.
++GURL StripTrackingQuery(const GURL& url) {
++  if (!url.is_valid() || !url.has_query()) {
++    return url;
++  }
++  const std::string_view query = url.query();
++  std::string kept;
++  bool dropped = false;
++  size_t start = 0;
++  while (start <= query.size()) {
++    size_t amp = query.find('&', start);
++    if (amp == std::string_view::npos) {
++      amp = query.size();
++    }
++    const std::string_view part = query.substr(start, amp - start);
++    std::string_view name = part;
++    const size_t eq = part.find('=');
++    if (eq != std::string_view::npos) {
++      name = part.substr(0, eq);
++    }
++    if (IsTrackingParam(name)) {
++      dropped = true;
++    } else {
++      if (!kept.empty()) {
++        kept.push_back('&');
++      }
++      kept.append(part);
++    }
++    if (amp == query.size()) {
++      break;
++    }
++    start = amp + 1;
++  }
++  if (!dropped) {
++    return url;
++  }
++  GURL::Replacements replacements;
++  if (kept.empty()) {
++    replacements.ClearQuery();
++  } else {
++    replacements.SetQueryStr(kept);
++  }
++  return url.ReplaceComponents(replacements);
++}
++
++bool StripTrackingEnabled() {
++  return Java_ContentUtils_isPomeloStripTrackingEnabled(
++      base::android::AttachCurrentThread());
++}
++
++void MaybeStripTrackingQuery(GURL* url, std::string_view method) {
++  if (!url || !url->has_query() || !IsSafeNavigationMethod(method)) {
++    return;
++  }
++  if (!StripTrackingEnabled()) {
++    return;
++  }
++  GURL cleaned = StripTrackingQuery(*url);
++  if (cleaned.is_valid() && cleaned != *url) {
++    *url = std::move(cleaned);
++  }
++}
++
+ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
+  public:
+   PomeloRequestThrottle() = default;
+@@ -432,6 +534,10 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
+   void WillStartRequest(network::ResourceRequest* request,
+                         bool* defer) override {
+     is_main_frame_ = request->is_outermost_main_frame;
++    is_navigation_ = IsNavigationDestination(request->destination);
++    if (is_navigation_) {
++      MaybeStripTrackingQuery(&request->url, request->method);
++    }
+     Consider(request->url, request->destination, std::string_view());
+   }
+ 
+@@ -441,6 +547,10 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
+       bool* defer,
+       network::HttpRequestHeadersUpdateParams* headers_update_params)
+       override {
++    if (is_navigation_) {
++      MaybeStripTrackingQuery(&redirect_info->new_url,
++                              redirect_info->new_method);
++    }
+     Consider(redirect_info->new_url, network::mojom::RequestDestination::kEmpty,
+              response_head.mime_type);
+   }
+@@ -473,6 +583,7 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
+   }
+ 
+   bool is_main_frame_ = false;
++  bool is_navigation_ = false;
+ };
+ 
+ }  // namespace
+@@ -481,6 +592,11 @@ void SetAdBlockEnabled(bool enabled) {
+   adblock_enabled().store(enabled);
+ }
+ 
++bool IsReduceFingerprintingEnabled() {
++  return Java_ContentUtils_isPomeloReduceFingerprintingEnabled(
++      base::android::AttachCurrentThread());
++}
++
+ bool IsAdBlockEnabled() {
+   return adblock_enabled().load();
+ }
+diff --git a/chrome/browser/android/pomelo/pomelo_request_throttle.h b/chrome/browser/android/pomelo/pomelo_request_throttle.h
+index f70d14a..a6d34eb 100644
+--- a/chrome/browser/android/pomelo/pomelo_request_throttle.h
++++ b/chrome/browser/android/pomelo/pomelo_request_throttle.h
+@@ -20,6 +20,9 @@ void SetAdBlockEnabled(bool enabled);
+ bool IsAdBlockEnabled();
+ std::string GetMediaUrls();
+ 
++// User setting for the document-start fingerprint script. False when off.
++bool IsReduceFingerprintingEnabled();
++
+ // If the user saved a non-Google sync server, append --sync-url before the
+ // sync service reads the command line. An explicit --sync-url still wins.
+ void ApplySyncUrlSwitch();
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 1005221..c57b9a6 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -4809,6 +4809,8 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+       prefs->GetInteger(prefs::kAccessibilityTextSizeContrastFactor);
+   web_prefs->force_enable_zoom =
+       prefs->GetBoolean(prefs::kAccessibilityForceEnableZoom);
++  web_prefs->pomelo_reduce_fingerprinting =
++      pomelo::IsReduceFingerprintingEnabled();
+   web_prefs->font_weight_adjustment =
+       prefs->GetInteger(prefs::kAccessibilityFontWeightAdjustment);
+   web_prefs->enable_touchpad_overscroll_history_navigation = prefs->GetBoolean(
+@@ -5183,6 +5185,10 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
+         (web_prefs->force_dark_mode_enabled != force_dark_mode_new_state);
+     web_prefs->force_dark_mode_enabled = force_dark_mode_new_state;
+   }
++  const bool reduce_fingerprinting = pomelo::IsReduceFingerprintingEnabled();
++  prefs_changed |=
++      web_prefs->pomelo_reduce_fingerprinting != reduce_fingerprinting;
++  web_prefs->pomelo_reduce_fingerprinting = reduce_fingerprinting;
+   if (blink::IsSupportedImageMimeType(web_contents->GetContentsMimeType())) {
+     // Ensure images can zoom out and will scale to fit the viewport width.
+     prefs_changed |= (web_prefs->default_minimum_page_scale_factor !=
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 704304b..1134ae8 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
+         Edge swipe
+       </message>
++      <message name="IDS_MENU_POMELO_FINGERPRINT" desc="Menu item that toggles fingerprint reduction for canvas and similar APIs. [CHAR_LIMIT=27]">
++        Fingerprinting
++      </message>
++      <message name="IDS_MENU_POMELO_STRIP_TRACKING" desc="Menu item that toggles removal of tracking parameters from navigations. [CHAR_LIMIT=27]">
++        Tracking links
++      </message>
++      <message name="IDS_MENU_POMELO_SITE_DATA" desc="Menu item that shows cookies and site data for the current site. [CHAR_LIMIT=27]">
++        Site data
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
+diff --git a/third_party/blink/common/web_preferences/web_preferences_mojom_traits.cc b/third_party/blink/common/web_preferences/web_preferences_mojom_traits.cc
+index 180ee8b..cd3e3d2 100644
+--- a/third_party/blink/common/web_preferences/web_preferences_mojom_traits.cc
++++ b/third_party/blink/common/web_preferences/web_preferences_mojom_traits.cc
+@@ -258,6 +258,7 @@ bool StructTraits<blink::mojom::WebPreferencesDataView,
+ 
+   out->is_xslt_deprecation_banner_suppressed =
+       data.is_xslt_deprecation_banner_suppressed();
++  out->pomelo_reduce_fingerprinting = data.pomelo_reduce_fingerprinting();
+ 
+   return true;
+ }
+diff --git a/third_party/blink/public/common/web_preferences/web_preferences.h b/third_party/blink/public/common/web_preferences/web_preferences.h
+index 2d9ccfb..f10b8a2 100644
+--- a/third_party/blink/public/common/web_preferences/web_preferences.h
++++ b/third_party/blink/public/common/web_preferences/web_preferences.h
+@@ -500,6 +500,11 @@ struct BLINK_COMMON_EXPORT WebPreferences {
+   // trials and enterprise policy).
+   bool is_xslt_deprecation_banner_suppressed = false;
+ 
++  // Pomelo. When true, http(s) documents install a small script at window
++  // clear time that reduces canvas, WebGL, and audio readback fingerprints.
++  // Stays false until the user turns the setting on.
++  bool pomelo_reduce_fingerprinting = false;
++
+   // We try to keep the default values the same as the default values in
+   // chrome, except for the cases where it would require lots of extra work for
+   // the embedder to use the same default value.
+diff --git a/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h b/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h
+index ee4484a..9655a95 100644
+--- a/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h
++++ b/third_party/blink/public/common/web_preferences/web_preferences_mojom_traits.h
+@@ -865,6 +865,11 @@ struct BLINK_COMMON_EXPORT StructTraits<blink::mojom::WebPreferencesDataView,
+     return r.is_xslt_deprecation_banner_suppressed;
+   }
+ 
++  static bool pomelo_reduce_fingerprinting(
++      const blink::web_pref::WebPreferences& r) {
++    return r.pomelo_reduce_fingerprinting;
++  }
++
+   static bool Read(blink::mojom::WebPreferencesDataView r,
+                    blink::web_pref::WebPreferences* out);
+ };
+diff --git a/third_party/blink/public/mojom/webpreferences/web_preferences.mojom b/third_party/blink/public/mojom/webpreferences/web_preferences.mojom
+index 505832d..18220d5 100644
+--- a/third_party/blink/public/mojom/webpreferences/web_preferences.mojom
++++ b/third_party/blink/public/mojom/webpreferences/web_preferences.mojom
+@@ -549,4 +549,8 @@ struct WebPreferences {
+   // M158, or whenever XSLT is disabled by default (other than for origin
+   // trials and enterprise policy).
+   bool is_xslt_deprecation_banner_suppressed = false;
++
++  // Pomelo. When true, http(s) documents reduce canvas, WebGL, and audio
++  // readback fingerprints. Default false so pages are unchanged.
++  bool pomelo_reduce_fingerprinting = false;
+ };
+diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
+index 5aca41e..2c3367a 100644
+--- a/third_party/blink/renderer/core/exported/web_view_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
+@@ -1887,6 +1887,7 @@ void WebView::ApplyWebPreferences(const web_pref::WebPreferences& prefs,
+ #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
+ 
+   settings->SetForceDarkModeEnabled(prefs.force_dark_mode_enabled);
++  settings->SetPomeloReduceFingerprinting(prefs.pomelo_reduce_fingerprinting);
+ 
+   settings->SetAccessibilityAlwaysShowFocus(prefs.always_show_focus);
+   settings->SetAutoplayPolicy(prefs.autoplay_policy);
+diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
+index 05c0da0..7b50503 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
+@@ -98,6 +98,7 @@
+ #include "third_party/blink/renderer/core/inspector/dev_tools_emulator.h"
+ #include "third_party/blink/renderer/core/layout/hit_test_result.h"
+ #include "third_party/blink/renderer/core/layout/layout_shift_tracker.h"
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/loader/document_loader.h"
+ #include "third_party/blink/renderer/core/loader/frame_load_request.h"
+ #include "third_party/blink/renderer/core/loader/frame_loader.h"
+@@ -177,6 +178,196 @@ void ResetWheelAndTouchEventHandlerProperties(LocalFrame& frame) {
+       cc::EventListenerProperties::kNone);
+ }
+ 
++// Original Pomelo script. Installed only when the user turns fingerprint
++// protection on. It runs at window-object clear, before the page's own
++// scripts, and it does not run at all when the setting is off.
++String PomeloFingerprintProtectionSource() {
++  return String(
++      R"POMELO((function () {
++  if (window.__pomeloFp) return;
++  try {
++    Object.defineProperty(window, "__pomeloFp", {value: 1});
++  } catch (e) {
++    window.__pomeloFp = 1;
++  }
++  var state = (Math.random() * 4294967296) >>> 0;
++  function bit(i) {
++    state = (Math.imul(state, 1664525) + 1013904223 + (i | 0)) >>> 0;
++    return state & 1;
++  }
++  function noiseBytes(buf) {
++    if (!buf || !buf.length) return;
++    var step = buf.length > 64 ? 64 : 1;
++    for (var i = 0; i < buf.length; i += step) {
++      buf[i] = (buf[i] ^ bit(i)) & 255;
++    }
++  }
++  function noiseFloats(buf) {
++    if (!buf || !buf.length) return;
++    var step = buf.length > 64 ? 64 : 1;
++    for (var i = 0; i < buf.length; i += step) {
++      buf[i] = buf[i] + (bit(i) ? 1e-7 : -1e-7);
++    }
++  }
++  function noiseAny(buf) {
++    if (!buf || !buf.length) return;
++    if (typeof Float32Array === "function" && buf instanceof Float32Array) noiseFloats(buf);
++    else if (typeof Float64Array === "function" && buf instanceof Float64Array) noiseFloats(buf);
++    else noiseBytes(buf);
++  }
++  var kinds = typeof WeakMap === "function" ? new WeakMap() : null;
++  var copies = typeof WeakSet === "function" ? new WeakSet() : null;
++  function remember(canvas, type) {
++    if (!kinds || !canvas || type == null) return;
++    try { kinds.set(canvas, String(type).toLowerCase()); } catch (e) {}
++  }
++  function kindOf(canvas) {
++    if (!kinds) return "";
++    try { return kinds.get(canvas) || ""; } catch (e) { return ""; }
++  }
++  function markCopy(canvas) {
++    if (copies) try { copies.add(canvas); } catch (e) {}
++  }
++  function isCopy(canvas) {
++    if (!copies) return false;
++    try { return copies.has(canvas); } catch (e) { return false; }
++  }
++  function wrapGetContext(proto) {
++    if (!proto || !proto.getContext) return;
++    var orig = proto.getContext;
++    proto.getContext = function (type) {
++      var ctx = orig.apply(this, arguments);
++      if (ctx) remember(this, type);
++      return ctx;
++    };
++  }
++  var c2d = window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype;
++  var origGetImageData = c2d && c2d.getImageData;
++  if (origGetImageData) {
++    c2d.getImageData = function () {
++      var image = origGetImageData.apply(this, arguments);
++      try { if (image && image.data) noiseBytes(image.data); } catch (e) {}
++      return image;
++    };
++  }
++  var glProto = window.WebGLRenderingContext && WebGLRenderingContext.prototype;
++  var gl2Proto = window.WebGL2RenderingContext && WebGL2RenderingContext.prototype;
++  var origRead1 = glProto && glProto.readPixels;
++  var origRead2 = gl2Proto && gl2Proto.readPixels;
++  function rawRead(gl, kind, w, h, pixels) {
++    var orig = kind === "webgl2" ? origRead2 : origRead1;
++    if (!orig || !gl) return;
++    orig.call(gl, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
++  }
++  function copy2d(canvas) {
++    if (!origGetImageData || !document.createElement) return null;
++    var w = canvas.width | 0;
++    var h = canvas.height | 0;
++    if (!w || !h || w * h > 16777216) return null;
++    var ctx = canvas.getContext("2d");
++    if (!ctx) return null;
++    var image = origGetImageData.call(ctx, 0, 0, w, h);
++    noiseBytes(image.data);
++    var copy = document.createElement("canvas");
++    markCopy(copy);
++    copy.width = w;
++    copy.height = h;
++    var dst = copy.getContext("2d");
++    if (!dst) return null;
++    dst.putImageData(image, 0, 0);
++    return copy;
++  }
++  function copyGl(canvas, kind) {
++    if (!document.createElement) return null;
++    var w = canvas.width | 0;
++    var h = canvas.height | 0;
++    if (!w || !h || w * h > 16777216) return null;
++    var gl = canvas.getContext(kind);
++    if (!gl || !gl.readPixels) return null;
++    var pixels = new Uint8Array(w * h * 4);
++    rawRead(gl, kind, w, h, pixels);
++    var flipped = new Uint8ClampedArray(pixels.length);
++    var row = w * 4;
++    for (var y = 0; y < h; y++) {
++      flipped.set(pixels.subarray((h - 1 - y) * row, (h - y) * row), y * row);
++    }
++    noiseBytes(flipped);
++    var copy = document.createElement("canvas");
++    markCopy(copy);
++    copy.width = w;
++    copy.height = h;
++    var dst = copy.getContext("2d");
++    if (!dst || !dst.createImageData) return null;
++    var image = dst.createImageData(w, h);
++    image.data.set(flipped);
++    dst.putImageData(image, 0, 0);
++    return copy;
++  }
++  function noisyCanvas(canvas) {
++    try {
++      var kind = kindOf(canvas);
++      if (kind === "2d") return copy2d(canvas);
++      if (kind.indexOf("webgl") >= 0) return copyGl(canvas, kind);
++    } catch (e) {}
++    return null;
++  }
++  function wrapExport(proto) {
++    if (!proto) return;
++    if (proto.toDataURL) {
++      var toDataURL = proto.toDataURL;
++      proto.toDataURL = function () {
++        if (isCopy(this)) return toDataURL.apply(this, arguments);
++        var copy = noisyCanvas(this);
++        return toDataURL.apply(copy || this, arguments);
++      };
++    }
++    if (proto.toBlob) {
++      var toBlob = proto.toBlob;
++      proto.toBlob = function () {
++        if (isCopy(this)) return toBlob.apply(this, arguments);
++        var copy = noisyCanvas(this);
++        return toBlob.apply(copy || this, arguments);
++      };
++    }
++  }
++  wrapGetContext(window.HTMLCanvasElement && HTMLCanvasElement.prototype);
++  wrapExport(window.HTMLCanvasElement && HTMLCanvasElement.prototype);
++  function wrapReadPixels(proto, orig) {
++    if (!proto || !orig) return;
++    proto.readPixels = function () {
++      var result = orig.apply(this, arguments);
++      try { noiseAny(arguments[6]); } catch (e) {}
++      return result;
++    };
++  }
++  wrapReadPixels(glProto, origRead1);
++  wrapReadPixels(gl2Proto, origRead2);
++  function wrapParam(proto) {
++    if (!proto || !proto.getParameter) return;
++    var getParameter = proto.getParameter;
++    proto.getParameter = function (pname) {
++      if (pname === 37445) return "Google Inc.";
++      if (pname === 37446) return "ANGLE (Generic Renderer)";
++      return getParameter.apply(this, arguments);
++    };
++  }
++  wrapParam(glProto);
++  wrapParam(gl2Proto);
++  var analyser = window.AnalyserNode && AnalyserNode.prototype;
++  if (analyser) {
++    ["getFloatFrequencyData", "getByteFrequencyData", "getFloatTimeDomainData", "getByteTimeDomainData"].forEach(function (name) {
++      var orig = analyser[name];
++      if (!orig) return;
++      analyser[name] = function (array) {
++        var result = orig.apply(this, arguments);
++        try { noiseAny(array); } catch (e) {}
++        return result;
++      };
++    });
++  }
++})();)POMELO");
++}
++
+ bool IsCompositedOutermostMainFrame(WebLocalFrameImpl* web_frame) {
+   return web_frame->GetFrame()->IsMainFrame() &&
+          !web_frame->IsInFencedFrameTree() &&
+@@ -224,6 +415,15 @@ void LocalFrameClientImpl::DispatchDidClearWindowObjectInMainWorld(
+       const Settings* const settings = web_frame_->GetFrame()->GetSettings();
+       CoreInitializer::GetInstance().OnClearWindowObjectInMainWorld(*document,
+                                                                     *settings);
++      if (settings && settings->GetPomeloReduceFingerprinting() && window &&
++          document->Url().ProtocolIsInHTTPFamily()) {
++        ClassicScript::CreateUnspecifiedScript(
++            PomeloFingerprintProtectionSource(),
++            ScriptSourceLocationType::kInternal)
++            ->RunScript(
++                window,
++                ExecuteScriptPolicy::kDoNotExecuteScriptWhenScriptsDisabled);
++      }
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/frame/settings.json5 b/third_party/blink/renderer/core/frame/settings.json5
+index 2fd38b0..02f2fa4 100644
+--- a/third_party/blink/renderer/core/frame/settings.json5
++++ b/third_party/blink/renderer/core/frame/settings.json5
+@@ -1337,5 +1337,12 @@
+       initial: false,
+       type: "bool",
+     },
++    // Pomelo. Off unless the user enables fingerprint protection. The renderer
++    // reads this once per document, at window-object clear.
++    {
++      name: "pomeloReduceFingerprinting",
++      initial: false,
++      type: "bool",
++    },
+   ],
+ }
