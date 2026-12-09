@@ -1,0 +1,321 @@
+Pomelo v13 on top of the v9 series.
+
+Original scriptlets added: abort-on-stack-trace, set-attr, replace-node-text,
+json-prune-fetch-response, json-prune-xhr-response, no-eval-if,
+setTimeout-defuser, adjust-setTimeout, no-webrtc, prevent-refresh,
+alert-buster, overlay-buster, prevent-canvas, disable-newtab-links, and
+spoof-css. The page script now closes the scriptlet callback, so those calls
+parse.
+
+CSS selectors that contain braces or angle brackets are hex-escaped into the
+stylesheet. Procedural selectors with those characters are encoded the same way
+as scriptlets and decoded before they run. A menu setting blocks media
+autoplay. Another menu entry lists the current site's cookies, JavaScript,
+images, location, camera, and microphone content settings from the tab
+profile. No fake sync identity.
+
+diff --git aa/chrome/android/java/res/values/ids.xml bb/chrome/android/java/res/values/ids.xml
+index 26ba319..383e255 100644
+--- aa/chrome/android/java/res/values/ids.xml
++++ bb/chrome/android/java/res/values/ids.xml
+@@ -52,6 +52,7 @@ found in the LICENSE file.
+     <item type="id" name="open_recently_closed_tab" />
+     <item type="id" name="open_tab_strip_context_menu" />
+     <item type="id" name="pomelo_ad_block" />
++    <item type="id" name="pomelo_block_autoplay" />
+     <item type="id" name="pomelo_customize_menu" />
+     <item type="id" name="pomelo_desktop_site" />
+     <item type="id" name="pomelo_devtools_pane" />
+@@ -70,6 +71,7 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_reader_look" />
+     <item type="id" name="pomelo_save_pdf" />
+     <item type="id" name="pomelo_sessions" />
++    <item type="id" name="pomelo_site_controls" />
+     <item type="id" name="pomelo_split_root" />
+     <item type="id" name="pomelo_sync_now" />
+     <item type="id" name="pomelo_sync_server" />
+diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
+index 80b1232..cf07557 100644
+--- aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
++++ bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
+@@ -48,6 +48,9 @@ import org.chromium.chrome.browser.tab.TabSelectionType;
+ import org.chromium.chrome.browser.tabmodel.TabCreatorUtil;
+ import org.chromium.chrome.browser.tabmodel.TabModel;
+ import org.chromium.components.bookmarks.BookmarkId;
++import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridge;
++import org.chromium.components.content_settings.ContentSetting;
++import org.chromium.components.content_settings.ContentSettingsType;
+ import org.chromium.components.bookmarks.BookmarkItem;
+ import org.chromium.components.dom_distiller.core.DistilledPagePrefs;
+ import org.chromium.components.tab_groups.TabGroupColorId;
+@@ -88,6 +91,16 @@ public class PomeloFive {
+     private static final String EASYLIST_URL = "https://easylist.to/easylist/easylist.txt";
+     private static final String FILTER_FILE = "pomelo-easylist.txt";
+     private static final String KEY_EDGE = "pomelo_edge_swipe";
++    private static final String KEY_AUTOPLAY = "pomelo_block_autoplay";
++
++    private static final String AUTOPLAY_BLOCK_SCRIPT =
++            "(function(){if(window.__pomeloNoAutoplay)return;window.__pomeloNoAutoplay=1;var armed=false;function arm(){armed=true;}['pointerdown','keydown','touchend'].forE"
++            + "ach(function(type){window.addEventListener(type,arm,true);});if(window.HTMLMediaElement){var play=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.pla"
++            + "y=function(){if(!armed){try{this.pause();}catch(e){}return Promise.reject(new DOMException('Autoplay blocked','NotAllowedError'));}return play.apply(this,argume"
++            + "nts);};}function halt(el){if(!el||armed)return;try{el.autoplay=false;el.removeAttribute('autoplay');if(!el.paused)el.pause();}catch(e){}}function scan(root){if("
++            + "!root||!root.querySelectorAll)return;root.querySelectorAll('video,audio').forEach(halt);}scan(document);new MutationObserver(function(records){if(armed)return;r"
++            + "ecords.forEach(function(rec){[].slice.call(rec.addedNodes||[]).forEach(function(node){if(!node||node.nodeType!==1)return;if(node.nodeName==='VIDEO'||node.nodeNa"
++            + "me==='AUDIO')halt(node);else scan(node);});});}).observe(document.documentElement||document,{childList:true,subtree:true});})()";
+     private static final String KEY_VAULT = "pomelo_incognito_vault";
+     private static final String KEY_PIN_HASH = "pomelo_incognito_pin_hash";
+     private static final String KEY_SYNC_PASS = "pomelo_sync_pass_wrapped";
+@@ -132,9 +145,33 @@ public class PomeloFive {
+             toast(activity, next ? "Edge swipe on" : "Edge swipe off");
+             return true;
+         }
++        if (id == R.id.pomelo_block_autoplay) {
++            boolean enabled = !prefs().getBoolean(KEY_AUTOPLAY, false);
++            prefs().edit().putBoolean(KEY_AUTOPLAY, enabled).apply();
++            Tab tab = activity.getActivityTab();
++            if (tab != null) {
++                applyAutoplaySetting(tab, enabled);
++                WebContents page = tab.getWebContents();
++                if (enabled && page != null) {
++                    PomeloTools.runOnPage(page, AUTOPLAY_BLOCK_SCRIPT, null);
++                }
++            }
++            toast(activity, enabled ? "Autoplay blocked" : "Autoplay allowed after reload");
++            return true;
++        }
++        if (id == R.id.pomelo_site_controls) {
++            showSiteControls(activity);
++            return true;
++        }
+         return false;
+     }
+ 
++    public static String autoplayTitle() {
++        return prefs().getBoolean(KEY_AUTOPLAY, false)
++                ? "Block autoplay: on"
++                : "Block autoplay: off";
++    }
++
+     public static String filterFilePath() {
+         File file = new File(ContextUtils.getApplicationContext().getFilesDir(), FILTER_FILE);
+         return file.isFile() ? file.getAbsolutePath() : "";
+@@ -162,6 +199,10 @@ public class PomeloFive {
+             PomeloTools.runOnPage(
+                     webContents, proceduralScript(procedural, scriptlets), null);
+         }
++        if (prefs().getBoolean(KEY_AUTOPLAY, false)) {
++            applyAutoplaySetting(tab, true);
++            PomeloTools.runOnPage(webContents, AUTOPLAY_BLOCK_SCRIPT, null);
++        }
+         applyReaderWidth(tab);
+     }
+ 
+@@ -190,9 +231,9 @@ public class PomeloFive {
+                 + "var css=rest.match(/:matches-css(?:-(before|after))?\\(([^)]*)\\)/);if(css){var pseudo=css[1]?(':'+css[1]):null;var bits=css[2].split(':');var prop=bits[0].trim();var want=bits.length>1?bits.slice(1).join(':').trim():'';nodes=nodes.filter(function(el){var st;try{st=getComputedStyle(el,pseudo);}catch(e){return false;}var got=(st.getPropertyValue(prop)||'')+'';return want?got.indexOf(want)>=0:!!got;});}"
+                 + "var xp=rest.match(/^:xpath\\((.*)\\)$/);if(xp){var found=[];try{var snap=document.evaluate(xp[1],document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);for(var i=0;i<snap.snapshotLength;i++)found.push(snap.snapshotItem(i));}catch(e){}return found;}"
+                 + "return nodes.filter(Boolean);}"
+-                + "function apply(){lines.forEach(function(line){if(!line)return;var style=line.match(/:style\\(([^)]*)\\)\\s*$/);var rmAttr=line.match(/:remove-attr\\(([^)]*)\\)/);var rmClass=line.match(/:remove-class\\(([^)]*)\\)/);var others=/:others\\(\\)/.test(line);var remove=/:remove\\(\\)/.test(line);"
++                + "function apply(){lines.forEach(function(line){line=dec(line);if(!line)return;var style=line.match(/:style\\(([^)]*)\\)\\s*$/);var rmAttr=line.match(/:remove-attr\\(([^)]*)\\)/);var rmClass=line.match(/:remove-class\\(([^)]*)\\)/);var others=/:others\\(\\)/.test(line);var remove=/:remove\\(\\)/.test(line);"
+                 + "var sel=line.replace(/:style\\([^)]*\\)/,'').replace(/:remove-attr\\([^)]*\\)/,'').replace(/:remove-class\\([^)]*\\)/,'').replace(/:others\\(\\)/,'').replace(/:remove\\(\\)/,'');"
+-                + "roots(sel).forEach(function(el){if(!el)return;if(style){style[1].split(';').forEach(function(part){var kv=part.split(':');if(kv.length===2&&!/[<>{}]/.test(kv[0]+kv[1]))el.style.setProperty(kv[0].trim(),kv[1].trim());});}"
++                + "roots(sel).forEach(function(el){if(!el)return;if(style){style[1].split(';').forEach(function(part){var cut=part.indexOf(':');if(cut>0){var prop=part.slice(0,cut).trim();var val=part.slice(cut+1).trim();if(prop&&!/[{}<>]/.test(prop))el.style.setProperty(prop,val);}});}"
+                 + "if(rmAttr&&el.removeAttribute)el.removeAttribute(rmAttr[1].trim());if(rmClass&&el.classList)el.classList.remove(rmClass[1].trim());"
+                 + "if(others&&el.parentNode){[].slice.call(el.parentNode.children).forEach(function(sib){if(sib!==el)sib.parentNode.removeChild(sib);});}"
+                 + "else if(remove&&el.parentNode)el.parentNode.removeChild(el);});});}"
+@@ -218,7 +259,23 @@ public class PomeloFive {
+                 + "if(name==='replace-fetch-response'&&arg[0]&&window.fetch){var urlPart=arg[0];var from=arg[1]||'';var to=arg[2]||'';var origFetch2=window.fetch;window.fetch=function(input,init){var u=typeof input==='string'?input:(input&&input.url)||'';var pending=origFetch2.apply(this,arguments);if(String(u).indexOf(urlPart)<0)return pending;return pending.then(function(res){return res.clone().text().then(function(body){var next=from?body.split(from).join(to):to;return new Response(next,{status:res.status,headers:res.headers});});});};}"
+                 + "if(name==='replace-xhr-response'&&arg[0]&&window.XMLHttpRequest){var xhrPart=arg[0];var xhrFrom=arg[1]||'';var xhrTo=arg[2]||'';var xhrOpen=XMLHttpRequest.prototype.open;var xhrSend=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(method,u){this.__pomeloUrl=String(u||'');return xhrOpen.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){var self=this;if(self.__pomeloUrl&&self.__pomeloUrl.indexOf(xhrPart)>=0){self.addEventListener('readystatechange',function(){if(self.readyState===4){var body=self.responseText||'';var next=xhrFrom?body.split(xhrFrom).join(xhrTo):xhrTo;try{Object.defineProperty(self,'responseText',{value:next});Object.defineProperty(self,'response',{value:next});}catch(e){}}});}return xhrSend.apply(this,arguments);};}"
+                 + "if(name==='replace-node-html'&&arg[0]){document.querySelectorAll(arg[0].trim()).forEach(function(el){el.innerHTML=arg[1]||'';});}"
+-                + "if(name==='prevent-addEventListener'&&arg[0]){var evtName=arg[0].trim();var evtNeedle=arg[1]||'';var add=EventTarget.prototype.addEventListener;EventTarget.prototype.addEventListener=function(type,fn,opts){var src=typeof fn==='string'?fn:((fn&&fn.toString)||function(){return '';}).call(fn);if(type===evtName&&(!evtNeedle||src.indexOf(evtNeedle)>=0))return;return add.call(this,type,fn,opts);};});}"
++                + "if(name==='prevent-addEventListener'&&arg[0]){var evtName=arg[0].trim();var evtNeedle=arg[1]||'';var add=EventTarget.prototype.addEventListener;EventTarget.prototype.addEventListener=function(type,fn,opts){var src=typeof fn==='string'?fn:((fn&&fn.toString)||function(){return '';}).call(fn);if(type===evtName&&(!evtNeedle||src.indexOf(evtNeedle)>=0))return;return add.call(this,type,fn,opts);};}"
++                + "if(name==='abort-on-stack-trace'&&arg[0]){try{var chain=arg[0].trim().split('.');var stackNeedle=arg[1]?arg[1].trim():'';var stackObj=window;for(var si=0;si<chain.length-1;si++){if(!stackObj||typeof stackObj!=='object'){stackObj=null;break;}stackObj=stackObj[chain[si]];}if(!stackObj){}else{var stackKey=chain[chain.length-1];var stackFn=stackObj[stackKey];if(typeof stackFn==='function'){if(!stackFn.__pomeloStack){var needles=[];var wrapped=function(){var stack='';try{stack=String(new Error().stack||'');}catch(err){}var hit=needles.some(function(n){return !n||stack.indexOf(n)>=0;});if(hit)throw new Error('pomelo');return stackFn.apply(this,arguments);};wrapped.__pomeloStack=1;wrapped.__pomeloNeedles=needles;try{stackObj[stackKey]=wrapped;}catch(err){}stackFn=wrapped;}var list=stackFn.__pomeloNeedles;if(list&&list.indexOf(stackNeedle)<0)list.push(stackNeedle);}}}catch(err){}}"
++                + "if(name==='set-attr'&&arg[0]&&arg[1]){try{document.querySelectorAll(arg[0].trim()).forEach(function(el){el.setAttribute(arg[1].trim(),arg[2]?arg[2].trim():'');});}catch(err){}}"
++                + "if(name==='replace-node-text'&&arg[0]){var textFrom=arg[1]||'';var textTo=arg[2]||'';try{document.querySelectorAll(arg[0].trim()).forEach(function(el){[].slice.call(el.childNodes||[]).forEach(function(n){if(n.nodeType===3&&n.nodeValue&&n.nodeValue.indexOf(textFrom)>=0)n.nodeValue=textFrom?n.nodeValue.split(textFrom).join(textTo):textTo;});});}catch(err){}}"
++                + "if(name==='json-prune-fetch-response'&&arg[0]&&window.fetch){if(!window.__pomeloFetchPrune){window.__pomeloFetchPrune=[];window.__pomeloFetchPruneSeen={};var origPruneFetch=window.fetch;function dropFetchPath(obj,path){var parts=path.split('.');var cur=obj;for(var i=0;i<parts.length-1;i++){if(!cur||typeof cur!=='object')return;cur=cur[parts[i]];}if(cur&&typeof cur==='object')delete cur[parts[parts.length-1]];}window.fetch=function(input,init){var u=typeof input==='string'?input:(input&&input.url)||'';var pending=origPruneFetch.apply(this,arguments);var rules=window.__pomeloFetchPrune.filter(function(r){return String(u).indexOf(r.part)>=0;});if(!rules.length)return pending;return pending.then(function(res){return res.clone().text().then(function(body){var data;try{data=JSON.parse(body);}catch(err){return res;}rules.forEach(function(r){r.paths.forEach(function(p){if(p)dropFetchPath(data,p);});});return new Response(JSON.stringify(data),{status:res.status,headers:res.headers});});});};}var fetchSig=arg[0]+'\\n'+(arg[1]||'');if(!window.__pomeloFetchPruneSeen[fetchSig]){window.__pomeloFetchPruneSeen[fetchSig]=1;window.__pomeloFetchPrune.push({part:arg[0],paths:(arg[1]||'').split('|')});}}"
++                + "if(name==='json-prune-xhr-response'&&arg[0]&&window.XMLHttpRequest){if(!window.__pomeloXhrPrune){window.__pomeloXhrPrune=[];window.__pomeloXhrPruneSeen={};var pruneOpen=XMLHttpRequest.prototype.open;var pruneSend=XMLHttpRequest.prototype.send;function dropXhrPath(obj,path){var parts=path.split('.');var cur=obj;for(var i=0;i<parts.length-1;i++){if(!cur||typeof cur!=='object')return;cur=cur[parts[i]];}if(cur&&typeof cur==='object')delete cur[parts[parts.length-1]];}XMLHttpRequest.prototype.open=function(method,u){this.__pomeloPruneUrl=String(u||'');return pruneOpen.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){var self=this;var rules=window.__pomeloXhrPrune.filter(function(r){return self.__pomeloPruneUrl&&self.__pomeloPruneUrl.indexOf(r.part)>=0;});if(rules.length){self.addEventListener('readystatechange',function(){if(self.readyState!==4)return;var data;try{data=JSON.parse(self.responseText||'');}catch(err){return;}rules.forEach(function(r){r.paths.forEach(function(p){if(p)dropXhrPath(data,p);});});var next=JSON.stringify(data);try{Object.defineProperty(self,'responseText',{configurable:true,value:next});Object.defineProperty(self,'response',{configurable:true,value:next});}catch(err){}});}return pruneSend.apply(this,arguments);};}var xhrSig=arg[0]+'\\n'+(arg[1]||'');if(!window.__pomeloXhrPruneSeen[xhrSig]){window.__pomeloXhrPruneSeen[xhrSig]=1;window.__pomeloXhrPrune.push({part:arg[0],paths:(arg[1]||'').split('|')});}}"
++                + "if(name==='no-eval-if'&&arg[0]){if(!window.__pomeloEvalRules){window.__pomeloEvalRules=[];window.__pomeloEvalSeen={};var origEval=window.eval;window.eval=function(code){var text=String(code);if(window.__pomeloEvalRules.some(function(n){return text.indexOf(n)>=0;}))return;return origEval.call(window,code);};}var evalNeedle=arg[0].trim();if(evalNeedle&&!window.__pomeloEvalSeen[evalNeedle]){window.__pomeloEvalSeen[evalNeedle]=1;window.__pomeloEvalRules.push(evalNeedle);}}"
++                + "if(name==='setTimeout-defuser'){if(!window.__pomeloDefuse){window.__pomeloDefuse=[];window.__pomeloDefuseSeen={};var origDefuse=window.setTimeout;window.setTimeout=function(fn,delay){var src=typeof fn==='string'?fn:((fn&&fn.toString)||function(){return '';}).call(fn);var block=window.__pomeloDefuse.some(function(rule){var needleOk=!rule.needle||src.indexOf(rule.needle)>=0;var delayOk=rule.delay==null||Number(delay)===rule.delay;return needleOk&&delayOk;});if(block)return 0;return origDefuse.apply(this,arguments);};}var raw0=arg[0]?String(arg[0]).trim():'';var raw1=arg[1]?String(arg[1]).trim():'';var defuseNeedle='';var defuseDelay=null;if(raw0&&/^-?\\d+$/.test(raw0)){defuseDelay=Number(raw0);defuseNeedle=raw1;}else{defuseNeedle=raw0;if(raw1&&/^-?\\d+$/.test(raw1))defuseDelay=Number(raw1);}if(defuseNeedle||defuseDelay!=null){var defuseSig=defuseNeedle+'#'+(defuseDelay==null?'':defuseDelay);if(!window.__pomeloDefuseSeen[defuseSig]){window.__pomeloDefuseSeen[defuseSig]=1;window.__pomeloDefuse.push({needle:defuseNeedle,delay:defuseDelay});}}}"
++                + "if(name==='adjust-setTimeout'&&arg[0]){if(!window.__pomeloAdjust){window.__pomeloAdjust=[];window.__pomeloAdjustSeen={};var origAdjust=window.setTimeout;window.setTimeout=function(fn,delay){var d=Number(delay);window.__pomeloAdjust.forEach(function(rule){if(d===rule.delay)d=d*rule.factor;});var args=[fn,d];for(var ai=2;ai<arguments.length;ai++)args.push(arguments[ai]);return origAdjust.apply(this,args);};}var adjustDelay=Number(String(arg[0]).trim());var adjustFactor=arg[1]?Number(String(arg[1]).trim()):0.001;if(!isNaN(adjustDelay)&&!isNaN(adjustFactor)){var adjustSig=adjustDelay+':'+adjustFactor;if(!window.__pomeloAdjustSeen[adjustSig]){window.__pomeloAdjustSeen[adjustSig]=1;window.__pomeloAdjust.push({delay:adjustDelay,factor:adjustFactor});}}}"
++                + "if(name==='no-webrtc'&&!window.__pomeloNoRtc){window.__pomeloNoRtc=1;function DeadRtc(){}DeadRtc.prototype={close:function(){},createOffer:function(){return Promise.reject(new Error('pomelo'));},createAnswer:function(){return Promise.reject(new Error('pomelo'));},setLocalDescription:function(){return Promise.resolve();},setRemoteDescription:function(){return Promise.resolve();},addIceCandidate:function(){return Promise.resolve();},addEventListener:function(){},removeEventListener:function(){},getStats:function(){return Promise.resolve(new Map());}};try{window.RTCPeerConnection=DeadRtc;}catch(err){}try{window.webkitRTCPeerConnection=DeadRtc;}catch(err){}}"
++                + "if(name==='prevent-refresh'){if(!window.__pomeloNoRefresh){window.__pomeloNoRefresh=1;var origReload=Location.prototype.reload;Location.prototype.reload=function(){var needle=window.__pomeloRefreshNeedle||'';if(needle&&String(location.href||'').indexOf(needle)<0)return origReload.apply(this,arguments);};}window.__pomeloRefreshNeedle=arg[0]?arg[0].trim():'';document.querySelectorAll('meta[http-equiv]').forEach(function(el){if(/refresh/i.test(el.getAttribute('http-equiv')||''))el.removeAttribute('content');});}"
++                + "if(name==='alert-buster'&&!window.__pomeloAlerts){window.__pomeloAlerts=1;window.alert=function(){};window.confirm=function(){return true;};window.prompt=function(){return null;};}"
++                + "if(name==='overlay-buster'){var removed=0;var nodes=document.querySelectorAll('body *');for(var oi=0;oi<nodes.length&&removed<8;oi++){var el=nodes[oi];var st;try{st=getComputedStyle(el);}catch(err){continue;}if(st.position!=='fixed'&&st.position!=='sticky')continue;if(el.offsetWidth<window.innerWidth*0.7||el.offsetHeight<window.innerHeight*0.3)continue;if(el.parentNode){el.parentNode.removeChild(el);removed++;}}}"
++                + "if(name==='prevent-canvas'&&window.HTMLCanvasElement&&HTMLCanvasElement.prototype.toDataURL&&!HTMLCanvasElement.prototype.__pomeloCanvas){HTMLCanvasElement.prototype.__pomeloCanvas=1;var toData=HTMLCanvasElement.prototype.toDataURL;var blank='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';HTMLCanvasElement.prototype.toDataURL=function(){if(this.width*this.height<=65536)return blank;return toData.apply(this,arguments);};}"
++                + "if(name==='disable-newtab-links'){document.querySelectorAll('a[target]').forEach(function(el){var target=(el.getAttribute('target')||'').toLowerCase();if(target==='_blank'||target==='_new')el.setAttribute('target','_self');});}"
++                + "if(name==='spoof-css'&&arg[0]&&arg[1]){var spoofProp=arg[1].trim();if(/^[A-Za-z-]+$/.test(spoofProp)){var spoofSel=arg[0].trim();var spoofVal=arg[2]?arg[2].trim():'';var spoofNode=document.getElementById('pomelo-spoof-css');if(!spoofNode){spoofNode=document.createElement('style');spoofNode.id='pomelo-spoof-css';(document.head||document.documentElement).appendChild(spoofNode);}var escaped=spoofSel.replace(/\\{/g,'\\\\7b ').replace(/\\}/g,'\\\\7d ').replace(/</g,'\\\\3c ');var rule=escaped+'{'+spoofProp+':'+spoofVal.replace(/[{}<>]/g,'')+' !important}';if(spoofNode.textContent.indexOf(rule)<0)spoofNode.textContent+=rule;}}"
++                + "});}"
+                 + "function tick(){try{apply();runCalls();}catch(e){}}"
+                 + "tick();new MutationObserver(tick).observe(document.documentElement||document,{childList:true,subtree:true});})()";
+     }
+@@ -1061,6 +1118,71 @@ public class PomeloFive {
+         ThreadUtils.postOnUiThread(() -> toast(activity, message));
+     }
+ 
++    private static void applyAutoplaySetting(Tab tab, boolean block) {
++        Profile profile = tab.getProfile();
++        if (profile == null) return;
++        int want = block ? ContentSetting.BLOCK : ContentSetting.ALLOW;
++        if (WebsitePreferenceBridge.getDefaultContentSetting(profile, ContentSettingsType.AUTOPLAY)
++                == want) {
++            return;
++        }
++        WebsitePreferenceBridge.setDefaultContentSetting(
++                profile, ContentSettingsType.AUTOPLAY, want);
++    }
++
++    /** Stored content settings for the current page. Uses the tab profile, not a new identity. */
++    private static void showSiteControls(ChromeActivity activity) {
++        if (!activity.didFinishNativeInitialization()) {
++            toast(activity, "Browser is still starting");
++            return;
++        }
++        Tab tab = activity.getActivityTab();
++        if (tab == null) {
++            toast(activity, "No page");
++            return;
++        }
++        Profile profile = tab.getProfile();
++        if (profile == null) {
++            toast(activity, "No page");
++            return;
++        }
++        GURL url = tab.getUrl();
++        String shown = url.getHost();
++        if (shown.isEmpty()) shown = url.getSpec();
++        StringBuilder body = new StringBuilder();
++        body.append(shown).append("\n\n");
++        appendSetting(body, "Cookies", profile, ContentSettingsType.COOKIES, url);
++        appendSetting(body, "JavaScript", profile, ContentSettingsType.JAVASCRIPT, url);
++        appendSetting(body, "Images", profile, ContentSettingsType.IMAGES, url);
++        appendSetting(body, "Location", profile, ContentSettingsType.GEOLOCATION, url);
++        appendSetting(body, "Camera", profile, ContentSettingsType.MEDIASTREAM_CAMERA, url);
++        appendSetting(body, "Microphone", profile, ContentSettingsType.MEDIASTREAM_MIC, url);
++        new AlertDialog.Builder(activity)
++                .setTitle("Site controls")
++                .setMessage(body.toString())
++                .setPositiveButton(android.R.string.ok, null)
++                .show();
++    }
++
++    private static void appendSetting(
++            StringBuilder body,
++            String label,
++            Profile profile,
++            @ContentSettingsType.EnumType int type,
++            GURL url) {
++        int value = WebsitePreferenceBridge.getContentSetting(profile, type, url, url);
++        body.append(label).append(": ").append(settingName(value)).append('\n');
++    }
++
++    private static String settingName(int value) {
++        if (value == ContentSetting.ALLOW) return "Allow";
++        if (value == ContentSetting.BLOCK) return "Block";
++        if (value == ContentSetting.ASK) return "Ask";
++        if (value == ContentSetting.SESSION_ONLY) return "Session";
++        if (value == ContentSetting.DEFAULT) return "Default";
++        return "Other";
++    }
++
+     private static void toast(ChromeActivity activity, String message) {
+         Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
+     }
+diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java bb/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index f22f41c..1c0f641 100644
+--- aa/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ bb/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+ import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloFive;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+@@ -321,6 +322,11 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
+         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
+         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
++        ListItem autoplay =
++                pomeloItem(R.id.pomelo_block_autoplay, R.string.menu_pomelo_block_autoplay);
++        PomeloTools.retitle(autoplay, PomeloFive.autoplayTitle());
++        items.add(autoplay);
++        items.add(pomeloItem(R.id.pomelo_site_controls, R.string.menu_pomelo_site_controls));
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+index 868717b..a0bc018 100644
+--- aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc
++++ bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+@@ -127,15 +127,29 @@ bool SelectorIsSafe(std::string_view selector, CosmeticKind kind) {
+   if (selector.empty()) {
+     return false;
+   }
+-  // Scriptlet arguments may contain braces or angle brackets. Those characters
+-  // are encoded before the text is handed to the page, and they never enter
+-  // CSS selectors.
++  // Braces and angle brackets are escaped when a rule is emitted. Scriptlets
++  // still have to be one +js(...) call.
+   if (kind == CosmeticKind::kScriptlet) {
+     return selector.starts_with("+js(") && selector.ends_with(")");
+   }
+-  return selector.find('{') == std::string_view::npos &&
+-         selector.find('}') == std::string_view::npos &&
+-         selector.find('<') == std::string_view::npos;
++  return true;
++}
++
++std::string EscapeCssSelector(std::string_view selector) {
++  std::string out;
++  out.reserve(selector.size());
++  for (char c : selector) {
++    if (c == '{') {
++      out.append("\\7b ");
++    } else if (c == '}') {
++      out.append("\\7d ");
++    } else if (c == '<') {
++      out.append("\\3c ");
++    } else {
++      out.push_back(c);
++    }
++  }
++  return out;
+ }
+ 
+ std::string EncodeScriptlet(std::string_view selector) {
+@@ -337,7 +351,7 @@ std::string CosmeticCssLocked(FilterSet& set, std::string_view host) {
+     if (!css.empty()) {
+       css.push_back('\n');
+     }
+-    css.append(rule.selector);
++    css.append(EscapeCssSelector(rule.selector));
+     css.append("{display:none!important}");
+   }
+   return css;
+@@ -357,7 +371,8 @@ std::string RulesForKind(FilterSet& set,
+     if (!out.empty()) {
+       out.push_back('\n');
+     }
+-    if (kind == CosmeticKind::kScriptlet) {
++    if (kind == CosmeticKind::kScriptlet ||
++        kind == CosmeticKind::kProcedural) {
+       out.append(EncodeScriptlet(rule.selector));
+     } else {
+       out.append(rule.selector);
+diff --git aa/chrome/browser/ui/android/strings/android_chrome_strings.grd bb/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 704304b..b2b2132 100644
+--- aa/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ bb/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4584,6 +4584,12 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
+         Edge swipe
+       </message>
++      <message name="IDS_MENU_POMELO_BLOCK_AUTOPLAY" desc="Menu item that blocks media from playing until a tap. [CHAR_LIMIT=27]">
++        Block autoplay
++      </message>
++      <message name="IDS_MENU_POMELO_SITE_CONTROLS" desc="Menu item that shows content settings for this site. [CHAR_LIMIT=27]">
++        Site controls
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
