@@ -1,0 +1,733 @@
+Pomelo v17 on top of the v9 series.
+
+Global Privacy Control is a menu toggle, off by default. When it is on,
+Chromium sends Sec-GPC: 1 and navigator.globalPrivacyControl is true.
+When it is off the header is omitted and the property is false. The
+choice is stored in the profile.
+
+Popup blocking is a menu toggle. It is on by default because that matches
+Chromium: ContentSettingsType::POPUPS defaults to block, so window.open
+and target=_blank are blocked unless they come from a user gesture.
+Turning it off allows those popups. A blocked popup shows Chromium's
+popup-blocked message, or a short toast when that message is unavailable.
+
+Clear site data asks for confirmation, then clears cookies, cache, and
+site storage for the current page's origin and reloads the page.
+
+No fake sync identity.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 3ad62b7..a7cccb6 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1017,6 +1017,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
++  "java/src/org/chromium/chrome/browser/pomelo/PomeloPrivacy.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 26ba319..fb1b900 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -52,6 +52,8 @@ found in the LICENSE file.
+     <item type="id" name="open_recently_closed_tab" />
+     <item type="id" name="open_tab_strip_context_menu" />
+     <item type="id" name="pomelo_ad_block" />
++    <item type="id" name="pomelo_block_popups" />
++    <item type="id" name="pomelo_clear_origin" />
+     <item type="id" name="pomelo_customize_menu" />
+     <item type="id" name="pomelo_desktop_site" />
+     <item type="id" name="pomelo_devtools_pane" />
+@@ -60,6 +62,7 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_filters" />
+     <item type="id" name="pomelo_float_video" />
+     <item type="id" name="pomelo_force_zoom" />
++    <item type="id" name="pomelo_gpc" />
+     <item type="id" name="pomelo_group_strip" />
+     <item type="id" name="pomelo_incognito_lock" />
+     <item type="id" name="pomelo_media" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPrivacy.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPrivacy.java
+new file mode 100644
+index 0000000..ca7c767
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPrivacy.java
+@@ -0,0 +1,232 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.pomelo;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AlertDialog;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.content.ContentUtils;
++import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tabmodel.TabModel;
++import org.chromium.chrome.browser.tabmodel.TabModelSelector;
++import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridge;
++import org.chromium.components.content_settings.ContentSettingsType;
++import org.chromium.components.prefs.PrefService;
++import org.chromium.components.user_prefs.UserPrefs;
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.url.GURL;
++
++/**
++ * Global Privacy Control, popup blocking, and per-origin data clearing.
++ *
++ * <p>Global Privacy Control is off until the user turns it on. While it is on, Chromium sends
++ * {@code Sec-GPC: 1} and {@code navigator.globalPrivacyControl} is true. While it is off the header
++ * is omitted and the property is false. The API itself is enabled so the property exists either
++ * way. The choice is stored in the profile and in app preferences.
++ *
++ * <p>Popup blocking is on by default because that is already Chromium's behavior:
++ * {@code ContentSettingsType.POPUPS} defaults to block, so {@code window.open} and {@code
++ * target=_blank} are blocked when they are not from a user gesture and allowed when they are.
++ * Turning the toggle off allows those popups. A blocked popup shows Chromium's popup-blocked
++ * message. If that message cannot be shown, a short toast is shown instead.
++ *
++ * <p>Clear site data asks first, then deletes cookies the current origin would send, the HTTP
++ * cache for that origin, and that origin's site storage, and reloads the page.
++ */
++@NullMarked
++public class PomeloPrivacy {
++    static final String PREF_GPC = "pomelo.global_privacy_control";
++    private static final String KEY_GPC = "pomelo_gpc";
++    private static final String KEY_BLOCK_POPUPS = "pomelo_block_popups";
++
++    private static boolean sPopupApplied;
++
++    private PomeloPrivacy() {}
++
++    private static SharedPreferences prefs() {
++        return ContextUtils.getAppSharedPreferences();
++    }
++
++    public static String gpcTitle() {
++        return gpcEnabled() ? "Privacy control: on" : "Privacy control: off";
++    }
++
++    public static String popupTitle() {
++        return blockPopups() ? "Block popups: on" : "Block popups: off";
++    }
++
++    public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (id == R.id.pomelo_gpc) {
++            toggleGpc(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_block_popups) {
++            togglePopups(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_clear_origin) {
++            confirmClear(activity);
++            return true;
++        }
++        return false;
++    }
++
++    /** Applies the saved popup default once a profile exists, and pushes Global Privacy Control. */
++    public static void onPageFinished(Tab tab) {
++        Profile profile = tab.getProfile();
++        if (profile != null) {
++            ensurePopupBlocking(profile);
++            writeGpcPref(profile, gpcEnabled());
++        }
++        if (!gpcEnabled()) return;
++        WebContents webContents = tab.getWebContents();
++        if (webContents != null) {
++            ContentUtils.applyPomeloGlobalPrivacyControl(webContents, true);
++        }
++    }
++
++    private static boolean gpcEnabled() {
++        return prefs().getBoolean(KEY_GPC, false);
++    }
++
++    private static boolean blockPopups() {
++        return prefs().getBoolean(KEY_BLOCK_POPUPS, true);
++    }
++
++    private static void toggleGpc(ChromeActivity activity) {
++        boolean enabled = !gpcEnabled();
++        prefs().edit().putBoolean(KEY_GPC, enabled).apply();
++        Profile profile = currentProfile(activity);
++        if (profile != null) writeGpcPref(profile, enabled);
++        applyGpcToOpenTabs(activity, enabled);
++        toast(
++                activity,
++                enabled ? "Global Privacy Control on" : "Global Privacy Control off");
++    }
++
++    private static void togglePopups(ChromeActivity activity) {
++        boolean block = !blockPopups();
++        prefs().edit().putBoolean(KEY_BLOCK_POPUPS, block).apply();
++        Profile profile = currentProfile(activity);
++        if (profile != null) {
++            applyPopupBlocking(profile, block);
++            sPopupApplied = true;
++        }
++        toast(activity, block ? "Popup blocking on" : "Popup blocking off");
++    }
++
++    private static void ensurePopupBlocking(Profile profile) {
++        if (sPopupApplied) return;
++        sPopupApplied = true;
++        applyPopupBlocking(profile, blockPopups());
++    }
++
++    private static void applyPopupBlocking(Profile profile, boolean block) {
++        // setContentSettingEnabled(true) allows popups. Blocking is the opposite.
++        setPopupAllowed(profile.getOriginalProfile(), !block);
++        if (profile.getNativeBrowserContextPointer()
++                != profile.getOriginalProfile().getNativeBrowserContextPointer()) {
++            setPopupAllowed(profile, !block);
++        }
++    }
++
++    private static void setPopupAllowed(Profile profile, boolean allowed) {
++        WebsitePreferenceBridge.setContentSettingEnabled(
++                profile, ContentSettingsType.POPUPS, allowed);
++    }
++
++    private static void writeGpcPref(Profile profile, boolean enabled) {
++        setGpcPref(profile.getOriginalProfile(), enabled);
++        if (profile.getNativeBrowserContextPointer()
++                != profile.getOriginalProfile().getNativeBrowserContextPointer()) {
++            setGpcPref(profile, enabled);
++        }
++    }
++
++    private static void setGpcPref(Profile profile, boolean enabled) {
++        if (!UserPrefs.areNativePrefsLoaded(profile)) return;
++        PrefService service = UserPrefs.get(profile);
++        if (service.getBoolean(PREF_GPC) == enabled) return;
++        service.setBoolean(PREF_GPC, enabled);
++    }
++
++    private static void applyGpcToOpenTabs(ChromeActivity activity, boolean enabled) {
++        TabModelSelector selector = activity.getTabModelSelector();
++        for (TabModel model : selector.getModels()) {
++            for (int i = 0; i < model.getCount(); ++i) {
++                Tab tab = model.getTabAt(i);
++                if (tab == null) continue;
++                WebContents webContents = tab.getWebContents();
++                if (webContents == null) continue;
++                ContentUtils.applyPomeloGlobalPrivacyControl(webContents, enabled);
++            }
++        }
++    }
++
++    private static void confirmClear(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        if (tab == null) {
++            toast(activity, "No page to clear");
++            return;
++        }
++        GURL origin = tab.getUrl().getOrigin();
++        if (!origin.isValid()
++                || (!"http".equals(origin.getScheme()) && !"https".equals(origin.getScheme()))) {
++            toast(activity, "This page has no site data to clear");
++            return;
++        }
++        String label = origin.getHost().isEmpty() ? origin.getSpec() : origin.getHost();
++        new AlertDialog.Builder(activity)
++                .setTitle("Clear site data")
++                .setMessage(
++                        "Clear cookies, cache, and site storage for "
++                                + label
++                                + "? The page will reload.")
++                .setPositiveButton(
++                        android.R.string.ok,
++                        (dialog, which) -> clearOrigin(activity, tab, origin.getSpec()))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void clearOrigin(ChromeActivity activity, Tab tab, String origin) {
++        Profile profile = tab.getProfile();
++        if (profile == null) {
++            toast(activity, "This page has no site data to clear");
++            return;
++        }
++        ContentUtils.clearPomeloOriginData(
++                profile.getNativeBrowserContextPointer(),
++                origin,
++                status -> {
++                    if (!"ok".equals(status)) {
++                        toast(activity, "This page has no site data to clear");
++                        return;
++                    }
++                    if (activity.isFinishing() || activity.isDestroyed()) return;
++                    Tab current = activity.getActivityTab();
++                    if (current != null) current.reload();
++                    toast(activity, "Site data cleared");
++                });
++    }
++
++    private static @Nullable Profile currentProfile(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        return tab == null ? null : tab.getProfile();
++    }
++
++    private static void toast(Context context, String message) {
++        Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+index 9ba8054..66cdb96 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+@@ -95,6 +95,7 @@ public class PomeloTools {
+         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+         if (PomeloMore.handleMenuAction(activity, id)) return true;
+         if (PomeloFive.handleMenuAction(activity, id)) return true;
++        if (PomeloPrivacy.handleMenuAction(activity, id)) return true;
+         if (id == R.id.pomelo_float_video) {
+             floatVideo(activity);
+             return true;
+@@ -130,6 +131,7 @@ public class PomeloTools {
+     }
+ 
+     public static void onPageLoadFinished(Tab tab) {
++        PomeloPrivacy.onPageFinished(tab);
+         GURL url = tab.getUrl();
+         String scheme = url.getScheme();
+         if (!"http".equals(scheme) && !"https".equals(scheme)) return;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index f22f41c..3e2a0f3 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+ import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloPrivacy;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+@@ -321,6 +322,13 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
+         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
+         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
++        ListItem gpc = pomeloItem(R.id.pomelo_gpc, R.string.menu_pomelo_gpc);
++        PomeloTools.retitle(gpc, PomeloPrivacy.gpcTitle());
++        items.add(gpc);
++        ListItem popups = pomeloItem(R.id.pomelo_block_popups, R.string.menu_pomelo_block_popups);
++        PomeloTools.retitle(popups, PomeloPrivacy.popupTitle());
++        items.add(popups);
++        items.add(pomeloItem(R.id.pomelo_clear_origin, R.string.menu_pomelo_clear_origin));
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git a/chrome/browser/android/BUILD.gn b/chrome/browser/android/BUILD.gn
+index e402f10..7672ad2 100644
+--- a/chrome/browser/android/BUILD.gn
++++ b/chrome/browser/android/BUILD.gn
+@@ -967,10 +967,12 @@ if (is_android) {
+       "//device/fido:cablev2_registration",
+       "//ipc:param_traits",
+       "//media/mojo/clients",
++      "//net",
+       "//rlz:rlz_utils",
+       "//sandbox",
+       "//sandbox:sandbox_buildflags",
+       "//services/device/public/cpp/geolocation",
++      "//services/network/public/mojom",
+       "//services/proxy_resolver:lib",
+       "//third_party/android_opengl/etc1",
+       "//third_party/androidx/local_modifications/graphics_core:graphics_core_native",
+diff --git a/chrome/browser/android/content/content_utils.cc b/chrome/browser/android/content/content_utils.cc
+index b1d0090..1bb3490 100644
+--- a/chrome/browser/android/content/content_utils.cc
++++ b/chrome/browser/android/content/content_utils.cc
+@@ -3,10 +3,14 @@
+ // found in the LICENSE file.
+ 
+ #include <string_view>
++#include <utility>
++#include <vector>
+ 
+ #include "base/android/device_info.h"
+ #include "base/android/jni_string.h"
+ #include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "base/no_destructor.h"
+ #include "base/strings/string_split.h"
+ #include "base/task/cancelable_task_tracker.h"
+@@ -19,8 +23,15 @@
+ #include "components/history/core/browser/history_types.h"
+ #include "components/version_info/version_info.h"
+ #include "content/public/browser/browser_context.h"
++#include "content/public/browser/browsing_data_filter_builder.h"
++#include "content/public/browser/browsing_data_remover.h"
++#include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
++#include "net/cookies/canonical_cookie.h"
++#include "services/network/public/mojom/cookie_manager.mojom.h"
++#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ 
+@@ -196,4 +207,130 @@ static void JNI_ContentUtils_ImportHistory(JNIEnv* env,
+   }
+ }
+ 
++namespace {
++
++bool CookieMatchesOrigin(const net::CanonicalCookie& cookie,
++                         const url::Origin& origin) {
++  if (origin.host().empty() || !cookie.IsDomainMatch(origin.host())) {
++    return false;
++  }
++  // An http origin must not delete Secure cookies that belong to https.
++  return !cookie.SecureAttribute() || origin.scheme() == "https";
++}
++
++// Deletes cookies the origin would send, plus its HTTP cache and site storage.
++// Deletes itself when both the cookie deletes and the browsing-data task finish.
++class PomeloOriginClear : public content::BrowsingDataRemover::Observer {
++ public:
++  PomeloOriginClear(Profile* profile, const GURL& url)
++      : origin_(url::Origin::Create(url)) {
++    auto* cookie_manager = profile->GetDefaultStoragePartition()
++                               ->GetCookieManagerForBrowserProcess();
++    cookie_manager->GetAllCookies(base::BindOnce(
++        &PomeloOriginClear::OnCookies, base::Unretained(this),
++        cookie_manager));
++
++    auto filter = content::BrowsingDataFilterBuilder::Create(
++        content::BrowsingDataFilterBuilder::Mode::kDelete,
++        content::BrowsingDataFilterBuilder::OriginMatchingMode::
++            kOriginInAllContexts);
++    filter->AddOrigin(origin_);
++    profile->GetBrowsingDataRemover()->RemoveWithFilterAndReply(
++        base::Time(), base::Time::Max(),
++        content::BrowsingDataRemover::DATA_TYPE_CACHE |
++            content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE,
++        content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
++        std::move(filter), this);
++  }
++
++  void OnBrowsingDataRemoverDone(uint64_t /*failed_data_types*/) override {
++    storage_done_ = true;
++    MaybeFinish();
++  }
++
++ private:
++  void OnCookies(network::mojom::CookieManager* cookie_manager,
++                 const std::vector<net::CanonicalCookie>& cookies) {
++    collecting_ = true;
++    for (const net::CanonicalCookie& cookie : cookies) {
++      if (!CookieMatchesOrigin(cookie, origin_)) {
++        continue;
++      }
++      ++cookies_left_;
++      cookie_manager->DeleteCanonicalCookie(
++          cookie, base::BindOnce(&PomeloOriginClear::OnCookieDeleted,
++                                 base::Unretained(this)));
++    }
++    collecting_ = false;
++    if (cookies_left_ == 0) {
++      cookies_done_ = true;
++      MaybeFinish();
++    }
++  }
++
++  void OnCookieDeleted(bool /*success*/) {
++    if (--cookies_left_ > 0 || collecting_) {
++      return;
++    }
++    cookies_done_ = true;
++    MaybeFinish();
++  }
++
++  void MaybeFinish() {
++    if (finished_ || !cookies_done_ || !storage_done_) {
++      return;
++    }
++    // Post so this object is not destroyed from inside its constructor or
++    // from BrowsingDataRemover's callback stack.
++    finished_ = true;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&PomeloOriginClear::NotifyAndDelete,
++                                  base::Unretained(this)));
++  }
++
++  void NotifyAndDelete() {
++    JNIEnv* env = base::android::AttachCurrentThread();
++    Java_ContentUtils_onPomeloOriginDataCleared(
++        env, base::android::ConvertUTF8ToJavaString(env, "ok"));
++    delete this;
++  }
++
++  const url::Origin origin_;
++  int cookies_left_ = 0;
++  bool collecting_ = false;
++  bool cookies_done_ = false;
++  bool storage_done_ = false;
++  bool finished_ = false;
++};
++
++}  // namespace
++
++static void JNI_ContentUtils_ApplyPomeloGlobalPrivacyControl(
++    JNIEnv* env,
++    const base::android::JavaRef<jobject>& jweb_contents,
++    bool enabled) {
++  content::WebContents* web_contents =
++      content::WebContents::FromJavaWebContents(jweb_contents);
++  if (!web_contents) {
++    return;
++  }
++  web_contents->GetMutableRendererPrefs()
++      ->is_global_privacy_control_setting_enabled = enabled;
++  web_contents->SyncRendererPrefs();
++}
++
++static void JNI_ContentUtils_ClearPomeloOriginData(
++    JNIEnv* env,
++    jlong native_profile,
++    const std::string& origin_spec) {
++  Profile* profile = ProfileFromPointer(native_profile);
++  GURL url(origin_spec);
++  if (!profile || !url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
++    Java_ContentUtils_onPomeloOriginDataCleared(
++        env, base::android::ConvertUTF8ToJavaString(env, "skip"));
++    return;
++  }
++  new PomeloOriginClear(profile, url);
++}
++
+ DEFINE_JNI(ContentUtils)
+diff --git a/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java b/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
+index e55c8cc..dd3255f 100644
+--- a/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
++++ b/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
+@@ -4,6 +4,8 @@
+ 
+ package org.chromium.chrome.browser.content;
+ 
++import android.widget.Toast;
++
+ import org.jni_zero.CalledByNative;
+ import org.jni_zero.JniType;
+ import org.jni_zero.NativeMethods;
+@@ -131,6 +133,43 @@ public class ContentUtils {
+         ContentUtilsJni.get().setPomeloCustomUserAgent(webContents, userAgent);
+     }
+ 
++    /** Pushes the Global Privacy Control signal into an open page. */
++    public static void applyPomeloGlobalPrivacyControl(WebContents webContents, boolean enabled) {
++        ContentUtilsJni.get().applyPomeloGlobalPrivacyControl(webContents, enabled);
++    }
++
++    private static @Nullable Callback<String> sOriginClearCallback;
++
++    /**
++     * Clears cookies, HTTP cache, and site storage for one origin. {@code callback} receives "ok"
++     * or "skip".
++     */
++    public static void clearPomeloOriginData(
++            long profilePointer, String origin, Callback<String> callback) {
++        sOriginClearCallback = callback;
++        ContentUtilsJni.get()
++                .clearPomeloOriginData(profilePointer, origin == null ? "" : origin);
++    }
++
++    @CalledByNative
++    private static void onPomeloOriginDataCleared(String status) {
++        Callback<String> callback = sOriginClearCallback;
++        sOriginClearCallback = null;
++        if (callback != null) {
++            callback.onResult(status == null ? "" : status);
++        }
++    }
++
++    /** Shown when a popup was blocked and Chromium's own message was not. */
++    @CalledByNative
++    public static void onPomeloPopupBlocked() {
++        Toast.makeText(
++                        ContextUtils.getApplicationContext(),
++                        "Popup blocked",
++                        Toast.LENGTH_SHORT)
++                .show();
++    }
++
+     @NativeMethods
+     interface Natives {
+         @JniType("std::string")
+@@ -160,5 +199,10 @@ public class ContentUtils {
+         void collectHistory(long profilePointer);
+ 
+         void importHistory(long profilePointer, @JniType("std::string") String urls);
++
++        void applyPomeloGlobalPrivacyControl(WebContents webContents, boolean enabled);
++
++        void clearPomeloOriginData(
++                long profilePointer, @JniType("std::string") String origin);
+     }
+ }
+diff --git a/chrome/browser/android/pomelo/pomelo_request_throttle.cc b/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+index 868717b..527231d 100644
+--- a/chrome/browser/android/pomelo/pomelo_request_throttle.cc
++++ b/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+@@ -485,6 +485,11 @@ bool IsAdBlockEnabled() {
+   return adblock_enabled().load();
+ }
+ 
++void NotePopupBlocked() {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  Java_ContentUtils_onPomeloPopupBlocked(env);
++}
++
+ std::string GetMediaUrls() {
+   MediaLog& log = media_log();
+   base::AutoLock guard(log.lock);
+diff --git a/chrome/browser/android/pomelo/pomelo_request_throttle.h b/chrome/browser/android/pomelo/pomelo_request_throttle.h
+index f70d14a..72c503b 100644
+--- a/chrome/browser/android/pomelo/pomelo_request_throttle.h
++++ b/chrome/browser/android/pomelo/pomelo_request_throttle.h
+@@ -20,6 +20,9 @@ void SetAdBlockEnabled(bool enabled);
+ bool IsAdBlockEnabled();
+ std::string GetMediaUrls();
+ 
++// Short toast when Chromium blocked a popup and its own message was not shown.
++void NotePopupBlocked();
++
+ // If the user saved a non-Google sync server, append --sync-url before the
+ // sync service reads the command line. An explicit --sync-url still wins.
+ void ApplySyncUrlSwitch();
+diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
+index 1186e59..ee5caee 100644
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -159,12 +159,21 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+       pref_service->GetBoolean(prefs::kEnableDoNotTrack);
+   // TODO(crbug.com/40745270): Clean up kGlobalPrivacyControlForce &
+   // kGlobalPrivacyControlDevToolsOverridest.
++  // Pomelo's menu pref is off by default. Universal Opt-Out settings stay
++  // behind their feature flag; when that flag is on, either signal enables
++  // Sec-GPC and navigator.globalPrivacyControl.
++  const bool pomelo_gpc =
++      pref_service->GetBoolean(prefs::kPomeloGlobalPrivacyControl);
+   if (base::FeatureList::IsEnabled(
+           universal_optout::features::kUniversalOptOut) &&
+       base::FeatureList::IsEnabled(
+           universal_optout::features::kUniversalOptOutSettings)) {
+-    prefs->is_global_privacy_control_setting_enabled = pref_service->GetBoolean(
+-        universal_optout::prefs::kUniversalOptOutEnabled);
++    prefs->is_global_privacy_control_setting_enabled =
++        pref_service->GetBoolean(
++            universal_optout::prefs::kUniversalOptOutEnabled) ||
++        pomelo_gpc;
++  } else {
++    prefs->is_global_privacy_control_setting_enabled = pomelo_gpc;
+   }
+   prefs->enable_encrypted_media =
+       pref_service->GetBoolean(prefs::kEnableEncryptedMedia);
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 704304b..66c87af 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
+         Edge swipe
+       </message>
++      <message name="IDS_MENU_POMELO_GPC" desc="Menu item for the Global Privacy Control signal. [CHAR_LIMIT=27]">
++        Privacy control
++      </message>
++      <message name="IDS_MENU_POMELO_BLOCK_POPUPS" desc="Menu item that blocks popups that are not from a tap. [CHAR_LIMIT=27]">
++        Block popups
++      </message>
++      <message name="IDS_MENU_POMELO_CLEAR_ORIGIN" desc="Menu item that clears data for the current site. [CHAR_LIMIT=27]">
++        Clear site data
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
+diff --git a/chrome/browser/ui/blocked_content/chrome_popup_navigation_delegate.cc b/chrome/browser/ui/blocked_content/chrome_popup_navigation_delegate.cc
+index 2ff50e9..2fba545 100644
+--- a/chrome/browser/ui/blocked_content/chrome_popup_navigation_delegate.cc
++++ b/chrome/browser/ui/blocked_content/chrome_popup_navigation_delegate.cc
+@@ -17,6 +17,7 @@
+ #include "ui/base/window_open_disposition.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/android/pomelo/pomelo_request_throttle.h"  // nogncheck
+ #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
+ #include "components/blocked_content/android/popup_blocked_message_delegate.h"
+ #include "components/messages/android/message_dispatcher_bridge.h"
+@@ -98,6 +99,10 @@ void ChromePopupNavigationDelegate::OnPopupBlocked(
+   if (is_created) {
+     content_settings::RecordPopupsAction(
+         content_settings::POPUPS_ACTION_DISPLAYED_INFOBAR_ON_MOBILE);
++  } else {
++    // Chromium's popup-blocked message is the short notice. This covers the
++    // case where that message UI is not available yet.
++    pomelo::NotePopupBlocked();
+   }
+ #endif
+ }
+diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
+index d2264ce..5c02426 100644
+--- a/chrome/browser/ui/browser_ui_prefs.cc
++++ b/chrome/browser/ui/browser_ui_prefs.cc
+@@ -153,6 +153,9 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(
+       prefs::kEnableDoNotTrack, false,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
++  // Local to this profile. The Pomelo menu is the control; it is not a sync
++  // identity.
++  registry->RegisterBooleanPref(prefs::kPomeloGlobalPrivacyControl, false);
+ #if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
+   registry->RegisterBooleanPref(prefs::kPrintPreviewUseSystemDefaultPrinter,
+                                 false);
+diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
+index 980cb73..58c577e 100644
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -873,6 +873,11 @@ inline constexpr char kEnableReferrers[] = "enable_referrers";
+ // Whether to send the DNT header.
+ inline constexpr char kEnableDoNotTrack[] = "enable_do_not_track";
+ 
++// Pomelo menu toggle for Global Privacy Control. Off by default. Not synced.
++// When true, Sec-GPC: 1 is sent and navigator.globalPrivacyControl is true.
++inline constexpr char kPomeloGlobalPrivacyControl[] =
++    "pomelo.global_privacy_control";
++
+ // Whether to allow the use of Encrypted Media Extensions (EME), except for the
+ // use of Clear Key key sytems, which is always allowed as required by the spec.
+ // TODO(crbug.com/40549758): This pref was used as a WebPreference which is why
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 5730001..1d8ccc9 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -3664,8 +3664,10 @@
+     },
+     {
+       // Gates the navigator.globalPrivacyControl JavaScript API.
++      // Pomelo turns the API on so the menu preference can set the property.
++      // The signal stays off until that preference is enabled.
+       name: "GlobalPrivacyControlApi",
+-      status: "experimental",
++      status: "stable",
+     },
+     {
+       name: "GlobalPrivacyControlForce",
