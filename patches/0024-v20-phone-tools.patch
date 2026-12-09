@@ -1,0 +1,311 @@
+Pomelo v20 on top of the v9 series.
+
+Close duplicate tabs keeps the first open tab of each URL and says how many
+it closed. If the selected tab is one of the duplicates, that tab is kept so
+the active page stays open.
+
+Open links in background is a menu toggle stored in app preferences. While it
+is on, a long-press open that would switch to the new tab stays on the current
+page, and a renderer new-tab request (target=_blank or window.open) loads
+behind the current tab.
+
+Scroll to top moves the current page to the top.
+
+Original code. No fake sync identity.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 3ad62b7..78a766b 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1017,6 +1017,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
++  "java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 26ba319..9e05f0a 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -52,6 +52,8 @@ found in the LICENSE file.
+     <item type="id" name="open_recently_closed_tab" />
+     <item type="id" name="open_tab_strip_context_menu" />
+     <item type="id" name="pomelo_ad_block" />
++    <item type="id" name="pomelo_background_links" />
++    <item type="id" name="pomelo_close_duplicates" />
+     <item type="id" name="pomelo_customize_menu" />
+     <item type="id" name="pomelo_desktop_site" />
+     <item type="id" name="pomelo_devtools_pane" />
+@@ -69,6 +71,7 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_reader" />
+     <item type="id" name="pomelo_reader_look" />
+     <item type="id" name="pomelo_save_pdf" />
++    <item type="id" name="pomelo_scroll_top" />
+     <item type="id" name="pomelo_sessions" />
+     <item type="id" name="pomelo_split_root" />
+     <item type="id" name="pomelo_sync_now" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
+new file mode 100644
+index 0000000..37af289
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
+@@ -0,0 +1,139 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.pomelo;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.widget.Toast;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tabmodel.TabClosureParams;
++import org.chromium.chrome.browser.tabmodel.TabModel;
++import org.chromium.content_public.browser.WebContents;
++
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * v20 phone tools: close duplicate tabs, open links behind the current tab, and scroll to the top.
++ */
++@NullMarked
++public class PomeloPhone {
++    private static final String KEY_BACKGROUND = "pomelo_background_links";
++
++    private PomeloPhone() {}
++
++    private static SharedPreferences prefs() {
++        return ContextUtils.getAppSharedPreferences();
++    }
++
++    /**
++     * @return true when a long-press "open in new tab" and a renderer new-tab request should load
++     *     behind the current tab.
++     */
++    public static boolean opensLinksInBackground() {
++        return prefs().getBoolean(KEY_BACKGROUND, false);
++    }
++
++    public static String backgroundLinksTitle() {
++        return opensLinksInBackground() ? "Background links: on" : "Background links: off";
++    }
++
++    public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (id == R.id.pomelo_close_duplicates) {
++            closeDuplicateTabs(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_background_links) {
++            boolean next = !opensLinksInBackground();
++            prefs().edit().putBoolean(KEY_BACKGROUND, next).apply();
++            toast(activity, next ? "Background links on" : "Background links off");
++            return true;
++        }
++        if (id == R.id.pomelo_scroll_top) {
++            scrollToTop(activity);
++            return true;
++        }
++        return false;
++    }
++
++    /**
++     * Closes later copies of a URL and keeps the first. When the selected tab is one of those
++     * copies, that tab is the one kept so the active page is not closed out from under the user.
++     */
++    private static void closeDuplicateTabs(ChromeActivity activity) {
++        TabModel model = activity.getCurrentTabModel();
++        @Nullable Tab selected = activity.getActivityTab();
++        Map<String, Tab> keep = new LinkedHashMap<>();
++        if (selected != null) {
++            for (int i = 0; i < model.getCount(); i++) {
++                @Nullable Tab tab = model.getTabAt(i);
++                if (tab != selected) continue;
++                @Nullable String key = urlKey(tab);
++                if (key != null) keep.put(key, tab);
++                break;
++            }
++        }
++        List<Tab> close = new ArrayList<>();
++        for (int i = 0; i < model.getCount(); i++) {
++            @Nullable Tab tab = model.getTabAt(i);
++            if (tab == null) continue;
++            @Nullable String key = urlKey(tab);
++            if (key == null) continue;
++            @Nullable Tab keeper = keep.get(key);
++            if (keeper == null) {
++                keep.put(key, tab);
++            } else if (keeper != tab) {
++                close.add(tab);
++            }
++        }
++        int count = close.size();
++        if (count > 0) {
++            model.getTabRemover()
++                    .closeTabs(
++                            TabClosureParams.closeTabs(close).allowUndo(false).build(),
++                            /* allowDialog= */ false);
++        }
++        toast(activity, closedMessage(count));
++    }
++
++    private static String closedMessage(int count) {
++        if (count == 1) return "Closed 1 duplicate tab";
++        return "Closed " + count + " duplicate tabs";
++    }
++
++    /** Exact URL, including the query and fragment. An empty address is not a duplicate key. */
++    private static @Nullable String urlKey(Tab tab) {
++        String spec = tab.getUrl().getSpec();
++        if (spec.isEmpty()) return null;
++        return spec;
++    }
++
++    private static void scrollToTop(ChromeActivity activity) {
++        @Nullable Tab tab = activity.getActivityTab();
++        @Nullable WebContents webContents = tab == null ? null : tab.getWebContents();
++        if (webContents == null) {
++            toast(activity, "No page to scroll");
++            return;
++        }
++        PomeloTools.runOnPage(
++                webContents,
++                "(function(){window.scrollTo(0,0);"
++                        + "var root=document.scrollingElement||document.documentElement;"
++                        + "if(root)root.scrollTop=0;})()",
++                null);
++    }
++
++    private static void toast(Context context, String message) {
++        Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+index 9ba8054..cf74545 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+@@ -95,6 +95,7 @@ public class PomeloTools {
+         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+         if (PomeloMore.handleMenuAction(activity, id)) return true;
+         if (PomeloFive.handleMenuAction(activity, id)) return true;
++        if (PomeloPhone.handleMenuAction(activity, id)) return true;
+         if (id == R.id.pomelo_float_video) {
+             floatVideo(activity);
+             return true;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tab/TabContextMenuItemDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tab/TabContextMenuItemDelegate.java
+index 452ed08..1c9998a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tab/TabContextMenuItemDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tab/TabContextMenuItemDelegate.java
+@@ -38,6 +38,7 @@ import org.chromium.chrome.browser.flags.ActivityType;
+ import org.chromium.chrome.browser.incognito.IncognitoUtils;
+ import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloPhone;
+ import org.chromium.chrome.browser.preferences.Pref;
+ import org.chromium.chrome.browser.price_tracking.PriceDropNotificationManagerFactory;
+ import org.chromium.chrome.browser.printing.TabPrinter;
+@@ -375,9 +376,11 @@ public class TabContextMenuItemDelegate implements ContextMenuItemDelegate {
+         LoadUrlParams loadUrlParams = new LoadUrlParams(url.getSpec());
+         loadUrlParams.setReferrer(referrer);
+         loadUrlParams.setAdditionalNavigationParams(additionalNavigationParams);
++        // A long-press that would switch to the new tab stays on this page when the toggle is on.
++        boolean switchToNewTab = navigateToTab && !PomeloPhone.opensLinksInBackground();
+         mTabModelSelector.openNewTab(
+                 loadUrlParams,
+-                navigateToTab
++                switchToNewTab
+                         ? TabLaunchType.FROM_LONGPRESS_FOREGROUND
+                         : TabLaunchType.FROM_LONGPRESS_BACKGROUND,
+                 mTab,
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index f22f41c..acc1df3 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+ import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloPhone;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+@@ -321,6 +322,12 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
+         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
+         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
++        items.add(pomeloItem(R.id.pomelo_close_duplicates, R.string.menu_pomelo_close_duplicates));
++        ListItem background =
++                pomeloItem(R.id.pomelo_background_links, R.string.menu_pomelo_background_links);
++        PomeloTools.retitle(background, PomeloPhone.backgroundLinksTitle());
++        items.add(background);
++        items.add(pomeloItem(R.id.pomelo_scroll_top, R.string.menu_pomelo_scroll_top));
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java
+index 56088fe..0a45dce 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java
+@@ -26,6 +26,7 @@ import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowApp
+ import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
+ import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloPhone;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.chrome.browser.tab.TabDestroyStatus;
+@@ -386,10 +387,19 @@ public abstract class TabModelJniBridge implements TabModelInternal {
+                 tabLaunchType = TabLaunchType.FROM_LINK_CREATING_NEW_WINDOW;
+                 break;
+             case WindowOpenDisposition.NEW_FOREGROUND_TAB:
+-                tabLaunchType =
+-                        parent.getTabGroupId() == null
+-                                ? TabLaunchType.FROM_LONGPRESS_FOREGROUND
+-                                : TabLaunchType.FROM_LONGPRESS_FOREGROUND_IN_GROUP;
++                // target=_blank and window.open ask for a foreground tab. The toggle keeps the
++                // current tab selected and still loads the request.
++                if (PomeloPhone.opensLinksInBackground()) {
++                    tabLaunchType =
++                            parent.getTabGroupId() == null
++                                    ? TabLaunchType.FROM_LONGPRESS_BACKGROUND
++                                    : TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP;
++                } else {
++                    tabLaunchType =
++                            parent.getTabGroupId() == null
++                                    ? TabLaunchType.FROM_LONGPRESS_FOREGROUND
++                                    : TabLaunchType.FROM_LONGPRESS_FOREGROUND_IN_GROUP;
++                }
+                 break;
+             case WindowOpenDisposition.NEW_POPUP: // fall through
+             case WindowOpenDisposition.NEW_BACKGROUND_TAB:
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 704304b..4e80d82 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
+         Edge swipe
+       </message>
++      <message name="IDS_MENU_POMELO_CLOSE_DUPLICATES" desc="Menu item that closes later tabs with the same URL. [CHAR_LIMIT=27]">
++        Close duplicate tabs
++      </message>
++      <message name="IDS_MENU_POMELO_BACKGROUND_LINKS" desc="Menu item that toggles opening links behind the current tab. [CHAR_LIMIT=27]">
++        Background links
++      </message>
++      <message name="IDS_MENU_POMELO_SCROLL_TOP" desc="Menu item that scrolls the current page to the top. [CHAR_LIMIT=27]">
++        Scroll to top
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
