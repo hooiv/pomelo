@@ -1,0 +1,879 @@
+Pomelo v12 phone tools on top of the v9 series.
+
+Read the current page with Android text-to-speech. The overflow item is
+Read aloud while idle and Stop reading while speech is in progress.
+
+Data saver stays off until the user turns it on. While it is on, the
+existing request throttle cancels image, audio, and video subresources.
+Documents, scripts, styles, and fonts still load, and main-frame
+navigations are not cancelled. The media sniffer still records addresses
+before a cancel. Turning data saver off leaves request handling as it was.
+
+Page media still lists addresses and still enqueues them with Android
+DownloadManager. Media downloads lists those transfers with status and
+progress, and can open a finished file, cancel a running one, or retry a
+failed or system-paused one. Android DownloadManager has no pause or
+resume method, so those controls are not added.
+
+No fake sync identity.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 3ad62b7..78a766b 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1017,6 +1017,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
++  "java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 26ba319..c9dfc5e 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -53,8 +53,10 @@ found in the LICENSE file.
+     <item type="id" name="open_tab_strip_context_menu" />
+     <item type="id" name="pomelo_ad_block" />
+     <item type="id" name="pomelo_customize_menu" />
++    <item type="id" name="pomelo_data_saver" />
+     <item type="id" name="pomelo_desktop_site" />
+     <item type="id" name="pomelo_devtools_pane" />
++    <item type="id" name="pomelo_downloads" />
+     <item type="id" name="pomelo_easylist" />
+     <item type="id" name="pomelo_edge_swipe" />
+     <item type="id" name="pomelo_filters" />
+@@ -66,6 +68,7 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_navigate_back" />
+     <item type="id" name="pomelo_navigate_forward" />
+     <item type="id" name="pomelo_notes" />
++    <item type="id" name="pomelo_read_aloud" />
+     <item type="id" name="pomelo_reader" />
+     <item type="id" name="pomelo_reader_look" />
+     <item type="id" name="pomelo_save_pdf" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
+new file mode 100644
+index 0000000..7468ff2
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
+@@ -0,0 +1,584 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.pomelo;
++
++import android.app.DownloadManager;
++import android.content.ActivityNotFoundException;
++import android.content.Context;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.database.Cursor;
++import android.net.Uri;
++import android.speech.tts.TextToSpeech;
++import android.speech.tts.UtteranceProgressListener;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AlertDialog;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.content.ContentUtils;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.content_public.browser.RenderFrameHost;
++import org.chromium.content_public.browser.WebContents;
++import org.json.JSONArray;
++import org.json.JSONException;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * Read aloud, an opt-in data saver, and a list of downloads started from the page-media sniffer.
++ * The sniffer itself still discovers addresses and enqueues them.
++ */
++@NullMarked
++public class PomeloPhone {
++    private static final String KEY_DATA_SAVER = "pomelo_data_saver";
++    private static final String KEY_DOWNLOADS = "pomelo_download_ids";
++    private static final int MAX_DOWNLOADS = 40;
++    private static final int SPEAK_CHUNK = 3200;
++
++    private static volatile int sSession;
++    private static volatile boolean sSpeaking;
++    private static int sLeft;
++    private static @Nullable TextToSpeech sTts;
++
++    private PomeloPhone() {}
++
++    private static SharedPreferences prefs() {
++        return ContextUtils.getAppSharedPreferences();
++    }
++
++    public static void syncNativeFromPrefs() {
++        ContentUtils.setPomeloDataSaverEnabled(prefs().getBoolean(KEY_DATA_SAVER, false));
++    }
++
++    public static String readAloudTitle() {
++        return sSpeaking ? "Stop reading" : "Read aloud";
++    }
++
++    public static String dataSaverTitle() {
++        return prefs().getBoolean(KEY_DATA_SAVER, false) ? "Data saver: on" : "Data saver: off";
++    }
++
++    public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (id == R.id.pomelo_read_aloud) {
++            if (sSpeaking) {
++                stopReading();
++                toast(activity, "Stopped reading");
++            } else {
++                readPage(activity);
++            }
++            return true;
++        }
++        if (id == R.id.pomelo_data_saver) {
++            boolean enabled = !prefs().getBoolean(KEY_DATA_SAVER, false);
++            prefs().edit().putBoolean(KEY_DATA_SAVER, enabled).apply();
++            if (activity.didFinishNativeInitialization()) {
++                ContentUtils.setPomeloDataSaverEnabled(enabled);
++            }
++            toast(
++                    activity,
++                    enabled
++                            ? "Data saver on. Reload to skip images and media."
++                            : "Data saver off. Reload to load images and media.");
++            return true;
++        }
++        if (id == R.id.pomelo_downloads) {
++            showDownloads(activity);
++            return true;
++        }
++        return false;
++    }
++
++    /** Records an id returned by the page-media downloader. */
++    public static void rememberDownload(long id) {
++        if (id < 0) return;
++        LinkedHashSet<Long> ids = readIds();
++        ids.remove(id);
++        ids.add(id);
++        while (ids.size() > MAX_DOWNLOADS) {
++            Long oldest = ids.iterator().next();
++            ids.remove(oldest);
++        }
++        writeIds(ids);
++    }
++
++    static String pageTextScript() {
++        return "(function(){"
++                + "var root=document.querySelector('article')||document.body;"
++                + "if(!root) return '';"
++                + "function words(node){return ((node&&node.innerText)||'').replace(/\\s+/g,' ').trim();}"
++                + "var text=words(root);"
++                + "if(text.length<40) text=words(document.body);"
++                + "if(text.length>24000) text=text.slice(0,24000);"
++                + "return text;"
++                + "})()";
++    }
++
++    private static void readPage(ChromeActivity activity) {
++        WebContents webContents = currentWebContents(activity);
++        if (webContents == null) {
++            toast(activity, "No page to read");
++            return;
++        }
++        RenderFrameHost frame = webContents.getMainFrame();
++        if (frame == null || !frame.isRenderFrameLive()) {
++            toast(activity, "This page is not ready to read");
++            return;
++        }
++        stopReading();
++        final int session = sSession;
++        sSpeaking = true;
++        PomeloTools.runOnPage(
++                webContents,
++                pageTextScript(),
++                json ->
++                        activity.runOnUiThread(
++                                () -> {
++                                    if (session != sSession) return;
++                                    String text = textFromJson(json);
++                                    if (text == null || text.isEmpty()) {
++                                        sSpeaking = false;
++                                        toast(activity, "Nothing to read on this page");
++                                        return;
++                                    }
++                                    startEngine(activity, session, text);
++                                }));
++    }
++
++    private static void startEngine(ChromeActivity activity, int session, String text) {
++        if (session != sSession) return;
++        List<String> parts = chunks(text);
++        if (parts.isEmpty()) {
++            sSpeaking = false;
++            toast(activity, "Nothing to read on this page");
++            return;
++        }
++        Context app = activity.getApplicationContext();
++        final TextToSpeech[] box = new TextToSpeech[1];
++        final boolean[] initDuringConstructor = new boolean[] {false};
++        final int[] initStatus = new int[] {TextToSpeech.ERROR};
++        TextToSpeech tts;
++        try {
++            tts =
++                    new TextToSpeech(
++                            app,
++                            status -> {
++                                initDuringConstructor[0] = box[0] == null;
++                                initStatus[0] = status;
++                                TextToSpeech engine = box[0];
++                                if (engine == null) return;
++                                activity.runOnUiThread(
++                                        () -> onEngineReady(activity, session, parts, status, engine));
++                            });
++        } catch (RuntimeException e) {
++            sSpeaking = false;
++            toast(activity, "Text to speech is unavailable");
++            return;
++        }
++        box[0] = tts;
++        if (session != sSession) {
++            shutdown(tts);
++            return;
++        }
++        sTts = tts;
++        if (initDuringConstructor[0]) {
++            onEngineReady(activity, session, parts, initStatus[0], tts);
++        }
++    }
++
++    private static void onEngineReady(
++            ChromeActivity activity, int session, List<String> parts, int status, TextToSpeech tts) {
++        if (session != sSession || sTts != tts) {
++            if (sTts != tts) shutdown(tts);
++            return;
++        }
++        if (status != TextToSpeech.SUCCESS) {
++            sSpeaking = false;
++            sTts = null;
++            shutdown(tts);
++            toast(activity, "Text to speech is unavailable");
++            return;
++        }
++        tts.setLanguage(Locale.getDefault());
++        sLeft = parts.size();
++        tts.setOnUtteranceProgressListener(
++                new UtteranceProgressListener() {
++                    @Override
++                    public void onStart(String utteranceId) {}
++
++                    @Override
++                    public void onDone(String utteranceId) {
++                        chunkFinished(session, false);
++                    }
++
++                    @Override
++                    public void onError(String utteranceId) {
++                        chunkFinished(session, true);
++                    }
++                });
++        for (int i = 0; i < parts.size(); i++) {
++            if (session != sSession) return;
++            int mode = i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
++            int queued = tts.speak(parts.get(i), mode, null, "pomelo-" + session + "-" + i);
++            if (queued == TextToSpeech.ERROR) {
++                sSpeaking = false;
++                try {
++                    tts.stop();
++                } catch (RuntimeException ignored) {
++                }
++                toast(activity, "Could not start reading");
++                return;
++            }
++        }
++        toast(activity, "Reading. Choose Stop reading in the menu to stop.");
++    }
++
++    private static void chunkFinished(int session, boolean error) {
++        if (session != sSession) return;
++        if (error) {
++            TextToSpeech tts = sTts;
++            if (tts != null) {
++                try {
++                    tts.stop();
++                } catch (RuntimeException ignored) {
++                }
++            }
++            sSpeaking = false;
++            sLeft = 0;
++            return;
++        }
++        int left;
++        synchronized (PomeloPhone.class) {
++            if (session != sSession) return;
++            sLeft--;
++            left = sLeft;
++        }
++        if (left <= 0) sSpeaking = false;
++    }
++
++    private static void stopReading() {
++        sSession++;
++        sSpeaking = false;
++        sLeft = 0;
++        TextToSpeech tts = sTts;
++        sTts = null;
++        shutdown(tts);
++    }
++
++    private static void shutdown(@Nullable TextToSpeech tts) {
++        if (tts == null) return;
++        try {
++            tts.stop();
++        } catch (RuntimeException ignored) {
++        }
++        try {
++            tts.shutdown();
++        } catch (RuntimeException ignored) {
++        }
++    }
++
++    static List<String> chunks(String text) {
++        ArrayList<String> out = new ArrayList<>();
++        int i = 0;
++        while (i < text.length()) {
++            int end = Math.min(text.length(), i + SPEAK_CHUNK);
++            if (end < text.length()) {
++                int sentence = text.lastIndexOf(". ", end);
++                int space = text.lastIndexOf(' ', end);
++                if (sentence >= i + 400) {
++                    end = sentence + 1;
++                } else if (space > i) {
++                    end = space;
++                }
++            }
++            String piece = text.substring(i, end).trim();
++            if (!piece.isEmpty()) out.add(piece);
++            if (end <= i) end = i + 1;
++            i = end;
++        }
++        return out;
++    }
++
++    private static @Nullable String textFromJson(@Nullable String json) {
++        if (json == null || "null".equals(json)) return null;
++        try {
++            return new JSONArray("[" + json + "]").optString(0, "");
++        } catch (JSONException e) {
++            return null;
++        }
++    }
++
++    private static void showDownloads(ChromeActivity activity) {
++        LinkedHashSet<Long> ids = readIds();
++        if (ids.isEmpty()) {
++            toast(activity, "No media downloads yet. Page media can start one.");
++            return;
++        }
++        DownloadManager manager = manager(activity);
++        if (manager == null) {
++            toast(activity, "Download manager is unavailable");
++            return;
++        }
++        long[] filter = new long[ids.size()];
++        int n = 0;
++        for (Long id : ids) filter[n++] = id;
++        Map<Long, DownloadRow> byId = new HashMap<>();
++        Cursor cursor = null;
++        try {
++            cursor = manager.query(new DownloadManager.Query().setFilterById(filter));
++            if (cursor == null) {
++                toast(activity, "Could not read downloads");
++                return;
++            }
++            while (cursor.moveToNext()) {
++                DownloadRow row = readRow(cursor);
++                if (row != null) byId.put(row.id, row);
++            }
++        } catch (RuntimeException e) {
++            toast(activity, "Could not read downloads");
++            return;
++        } finally {
++            if (cursor != null) cursor.close();
++        }
++        List<Long> remembered = new ArrayList<>(ids);
++        List<DownloadRow> rows = new ArrayList<>();
++        for (int i = remembered.size() - 1; i >= 0; --i) {
++            DownloadRow row = byId.get(remembered.get(i));
++            if (row == null) continue;
++            rows.add(row);
++        }
++        if (rows.isEmpty()) {
++            writeIds(new LinkedHashSet<>());
++            toast(activity, "No media downloads yet. Page media can start one.");
++            return;
++        }
++        LinkedHashSet<Long> saved = new LinkedHashSet<>();
++        for (Long id : remembered) {
++            if (byId.containsKey(id)) saved.add(id);
++        }
++        writeIds(saved);
++        String[] labels = new String[rows.size()];
++        for (int i = 0; i < rows.size(); i++) labels[i] = rows.get(i).label;
++        new AlertDialog.Builder(activity)
++                .setTitle("Media downloads")
++                .setItems(labels, (dialog, which) -> onDownloadPicked(activity, rows.get(which)))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void onDownloadPicked(ChromeActivity activity, DownloadRow row) {
++        DownloadManager manager = manager(activity);
++        if (manager == null) {
++            toast(activity, "Download manager is unavailable");
++            return;
++        }
++        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(row.title);
++        if (row.status == DownloadManager.STATUS_SUCCESSFUL) {
++            builder.setMessage("Download finished.")
++                    .setPositiveButton(
++                            "Open", (dialog, which) -> openDownload(activity, manager, row.id))
++                    .setNeutralButton(
++                            "Remove",
++                            (dialog, which) -> removeDownload(activity, manager, row.id, true));
++        } else if (row.status == DownloadManager.STATUS_FAILED
++                || row.status == DownloadManager.STATUS_PAUSED) {
++            String detail =
++                    row.status == DownloadManager.STATUS_PAUSED
++                            ? "The system paused this download. Retry starts it again."
++                            : "This download failed. Retry starts it again.";
++            builder.setMessage(detail)
++                    .setPositiveButton(
++                            "Retry",
++                            (dialog, which) -> {
++                                if (!removeDownload(activity, manager, row.id, false)) return;
++                                if (row.url == null || row.url.isEmpty()) {
++                                    toast(activity, "That download has no address to retry");
++                                    return;
++                                }
++                                PomeloTools.download(activity, row.url);
++                            })
++                    .setNeutralButton(
++                            "Remove",
++                            (dialog, which) -> removeDownload(activity, manager, row.id, true));
++        } else {
++            builder.setMessage(row.label)
++                    .setPositiveButton(
++                            "Cancel",
++                            (dialog, which) -> removeDownload(activity, manager, row.id, true));
++        }
++        builder.setNegativeButton(android.R.string.cancel, null).show();
++    }
++
++    private static void openDownload(ChromeActivity activity, DownloadManager manager, long id) {
++        try {
++            Uri uri = manager.getUriForDownloadedFile(id);
++            if (uri == null) {
++                toast(activity, "That file is not available");
++                return;
++            }
++            String mime = manager.getMimeTypeForDownloadedFile(id);
++            Intent intent = new Intent(Intent.ACTION_VIEW);
++            intent.setDataAndType(uri, mime == null || mime.isEmpty() ? "*/*" : mime);
++            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
++            activity.startActivity(intent);
++        } catch (ActivityNotFoundException e) {
++            toast(activity, "No app can open that file");
++        } catch (RuntimeException e) {
++            toast(activity, "Could not open that download");
++        }
++    }
++
++    private static boolean removeDownload(
++            ChromeActivity activity, DownloadManager manager, long id, boolean tell) {
++        try {
++            manager.remove(id);
++        } catch (RuntimeException e) {
++            if (tell) toast(activity, "Could not remove that download");
++            return false;
++        }
++        LinkedHashSet<Long> ids = readIds();
++        ids.remove(id);
++        writeIds(ids);
++        if (tell) toast(activity, "Download removed");
++        return true;
++    }
++
++    private static @Nullable DownloadRow readRow(Cursor cursor) {
++        int idIndex = cursor.getColumnIndex(DownloadManager.COLUMN_ID);
++        int statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
++        if (idIndex < 0 || statusIndex < 0) return null;
++        long id = cursor.getLong(idIndex);
++        int status = cursor.getInt(statusIndex);
++        int reasonIndex = cursor.getColumnIndex(DownloadManager.COLUMN_REASON);
++        int reason = reasonIndex < 0 ? 0 : cursor.getInt(reasonIndex);
++        String title = columnString(cursor, DownloadManager.COLUMN_TITLE);
++        String url = columnString(cursor, DownloadManager.COLUMN_URI);
++        if (title == null || title.isEmpty()) title = fileName(url);
++        long soFar = columnLong(cursor, DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR);
++        long total = columnLong(cursor, DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
++        String label = title + " — " + statusText(status, reason, soFar, total);
++        if (label.length() > 80) label = label.substring(0, 77) + "...";
++        return new DownloadRow(id, title, url, status, label);
++    }
++
++    private static String statusText(int status, int reason, long soFar, long total) {
++        if (status == DownloadManager.STATUS_SUCCESSFUL) return "Complete";
++        if (status == DownloadManager.STATUS_PENDING) return "Waiting";
++        if (status == DownloadManager.STATUS_RUNNING) {
++            return "Downloading " + progress(soFar, total);
++        }
++        if (status == DownloadManager.STATUS_PAUSED) {
++            if (reason == DownloadManager.PAUSED_QUEUED_FOR_WIFI) return "Paused (waiting for Wi-Fi)";
++            if (reason == DownloadManager.PAUSED_WAITING_FOR_NETWORK) return "Paused (network)";
++            if (reason == DownloadManager.PAUSED_WAITING_TO_RETRY) return "Paused (will retry)";
++            return "Paused";
++        }
++        if (status == DownloadManager.STATUS_FAILED) {
++            if (reason == DownloadManager.ERROR_INSUFFICIENT_SPACE) return "Failed (storage)";
++            if (reason == DownloadManager.ERROR_HTTP_DATA_ERROR
++                    || reason == DownloadManager.ERROR_UNHANDLED_HTTP_CODE) {
++                return "Failed (server)";
++            }
++            if (reason == DownloadManager.ERROR_TOO_MANY_REDIRECTS) return "Failed (redirects)";
++            if (reason == DownloadManager.ERROR_FILE_ERROR) return "Failed (file)";
++            if (reason == DownloadManager.ERROR_CANNOT_RESUME) return "Failed (cannot resume)";
++            return "Failed";
++        }
++        return "Unknown";
++    }
++
++    private static String progress(long soFar, long total) {
++        if (soFar < 0) soFar = 0;
++        if (total > 0) return bytes(soFar) + " / " + bytes(total);
++        return bytes(soFar);
++    }
++
++    private static String bytes(long n) {
++        if (n < 1024) return n + " B";
++        if (n < 1024 * 1024) return (n / 1024) + " KB";
++        return String.format(Locale.US, "%.1f MB", n / (1024.0 * 1024.0));
++    }
++
++    private static @Nullable String columnString(Cursor cursor, String name) {
++        int index = cursor.getColumnIndex(name);
++        if (index < 0 || cursor.isNull(index)) return null;
++        return cursor.getString(index);
++    }
++
++    private static long columnLong(Cursor cursor, String name) {
++        int index = cursor.getColumnIndex(name);
++        if (index < 0 || cursor.isNull(index)) return -1;
++        return cursor.getLong(index);
++    }
++
++    private static String fileName(@Nullable String url) {
++        if (url == null || url.isEmpty()) return "download";
++        String name = Uri.parse(url).getLastPathSegment();
++        if (name == null || name.isEmpty()) return "download";
++        return name;
++    }
++
++    private static @Nullable DownloadManager manager(ChromeActivity activity) {
++        return (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
++    }
++
++    private static LinkedHashSet<Long> readIds() {
++        LinkedHashSet<Long> ids = new LinkedHashSet<>();
++        String raw = prefs().getString(KEY_DOWNLOADS, "");
++        if (raw == null || raw.isEmpty()) return ids;
++        for (String part : raw.split(",")) {
++            if (part.isEmpty()) continue;
++            try {
++                ids.add(Long.parseLong(part));
++            } catch (NumberFormatException ignored) {
++            }
++        }
++        return ids;
++    }
++
++    private static void writeIds(LinkedHashSet<Long> ids) {
++        StringBuilder builder = new StringBuilder();
++        for (Long id : ids) {
++            if (builder.length() > 0) builder.append(',');
++            builder.append(id.longValue());
++        }
++        // apply() updates this process immediately, so a retry can record the new id.
++        prefs().edit().putString(KEY_DOWNLOADS, builder.toString()).apply();
++    }
++
++    private static @Nullable WebContents currentWebContents(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        return tab == null ? null : tab.getWebContents();
++    }
++
++    private static void toast(Context context, String message) {
++        Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
++    }
++
++    private static final class DownloadRow {
++        final long id;
++        final String title;
++        final @Nullable String url;
++        final int status;
++        final String label;
++
++        DownloadRow(long id, String title, @Nullable String url, int status, String label) {
++            this.id = id;
++            this.title = title;
++            this.url = url;
++            this.status = status;
++            this.label = label;
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+index 9ba8054..d61536d 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+@@ -70,6 +70,7 @@ public class PomeloTools {
+ 
+     public static void syncNativeFromPrefs() {
+         ContentUtils.setPomeloAdBlockEnabled(prefs().getBoolean(KEY_ADBLOCK, true));
++        PomeloPhone.syncNativeFromPrefs();
+     }
+ 
+     public static boolean handleVolumeKey(ChromeActivity activity, KeyEvent event) {
+@@ -95,6 +96,7 @@ public class PomeloTools {
+         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+         if (PomeloMore.handleMenuAction(activity, id)) return true;
+         if (PomeloFive.handleMenuAction(activity, id)) return true;
++        if (PomeloPhone.handleMenuAction(activity, id)) return true;
+         if (id == R.id.pomelo_float_video) {
+             floatVideo(activity);
+             return true;
+@@ -267,7 +269,7 @@ public class PomeloTools {
+                 .show();
+     }
+ 
+-    private static void download(ChromeActivity activity, String url) {
++    static void download(ChromeActivity activity, String url) {
+         try {
+             DownloadManager manager =
+                     (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
+@@ -281,7 +283,9 @@ public class PomeloTools {
+             String name = Uri.parse(url).getLastPathSegment();
+             if (name == null || name.isEmpty()) name = "media";
+             request.setTitle(name);
+-            manager.enqueue(request);
++            request.setDescription("Pomelo page media");
++            long id = manager.enqueue(request);
++            if (id >= 0) PomeloPhone.rememberDownload(id);
+             toast(activity, "Download started");
+         } catch (RuntimeException e) {
+             toast(activity, "Could not download that address");
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index f22f41c..de01173 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+ import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloPhone;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+@@ -321,6 +322,13 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
+         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
+         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
++        ListItem readAloud = pomeloItem(R.id.pomelo_read_aloud, R.string.menu_pomelo_read_aloud);
++        PomeloTools.retitle(readAloud, PomeloPhone.readAloudTitle());
++        items.add(readAloud);
++        ListItem dataSaver = pomeloItem(R.id.pomelo_data_saver, R.string.menu_pomelo_data_saver);
++        PomeloTools.retitle(dataSaver, PomeloPhone.dataSaverTitle());
++        items.add(dataSaver);
++        items.add(pomeloItem(R.id.pomelo_downloads, R.string.menu_pomelo_downloads));
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git a/chrome/browser/android/content/content_utils.cc b/chrome/browser/android/content/content_utils.cc
+index b1d0090..8221b6f 100644
+--- a/chrome/browser/android/content/content_utils.cc
++++ b/chrome/browser/android/content/content_utils.cc
+@@ -101,6 +101,10 @@ static void JNI_ContentUtils_SetPomeloAdBlockEnabled(JNIEnv* env, bool enabled)
+   pomelo::SetAdBlockEnabled(enabled);
+ }
+ 
++static void JNI_ContentUtils_SetPomeloDataSaverEnabled(JNIEnv* env, bool enabled) {
++  pomelo::SetDataSaverEnabled(enabled);
++}
++
+ static bool JNI_ContentUtils_IsPomeloAdBlockEnabled(JNIEnv* env) {
+   return pomelo::IsAdBlockEnabled();
+ }
+diff --git a/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java b/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
+index e55c8cc..aa338fe 100644
+--- a/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
++++ b/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
+@@ -49,6 +49,11 @@ public class ContentUtils {
+         ContentUtilsJni.get().setPomeloAdBlockEnabled(enabled);
+     }
+ 
++    /** Pomelo: the request throttle drops image and media subresources when this is true. */
++    public static void setPomeloDataSaverEnabled(boolean enabled) {
++        ContentUtilsJni.get().setPomeloDataSaverEnabled(enabled);
++    }
++
+     public static boolean isPomeloAdBlockEnabled() {
+         return ContentUtilsJni.get().isPomeloAdBlockEnabled();
+     }
+@@ -143,6 +148,8 @@ public class ContentUtils {
+ 
+         void setPomeloAdBlockEnabled(boolean enabled);
+ 
++        void setPomeloDataSaverEnabled(boolean enabled);
++
+         boolean isPomeloAdBlockEnabled();
+ 
+         @JniType("std::string")
+diff --git a/chrome/browser/android/pomelo/pomelo_request_throttle.cc b/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+index 868717b..95b30cb 100644
+--- a/chrome/browser/android/pomelo/pomelo_request_throttle.cc
++++ b/chrome/browser/android/pomelo/pomelo_request_throttle.cc
+@@ -383,6 +383,60 @@ std::atomic<bool>& adblock_enabled() {
+   return enabled;
+ }
+ 
++std::atomic<bool>& data_saver_enabled() {
++  static std::atomic<bool> enabled{false};
++  return enabled;
++}
++
++bool SkipsDataSaver(network::mojom::RequestDestination destination) {
++  // Keep the page usable: navigation, code, layout, and captions still load.
++  return destination == network::mojom::RequestDestination::kDocument ||
++         destination == network::mojom::RequestDestination::kFrame ||
++         destination == network::mojom::RequestDestination::kIframe ||
++         destination == network::mojom::RequestDestination::kFencedframe ||
++         destination == network::mojom::RequestDestination::kScript ||
++         destination == network::mojom::RequestDestination::kStyle ||
++         destination == network::mojom::RequestDestination::kFont ||
++         destination == network::mojom::RequestDestination::kWorker ||
++         destination == network::mojom::RequestDestination::kSharedWorker ||
++         destination == network::mojom::RequestDestination::kServiceWorker ||
++         destination == network::mojom::RequestDestination::kManifest ||
++         destination == network::mojom::RequestDestination::kTrack;
++}
++
++bool PathHasImageSuffix(std::string_view path) {
++  return path.ends_with(".png") || path.ends_with(".jpg") ||
++         path.ends_with(".jpeg") || path.ends_with(".gif") ||
++         path.ends_with(".webp") || path.ends_with(".avif") ||
++         path.ends_with(".bmp") || path.ends_with(".ico") ||
++         path.ends_with(".svg");
++}
++
++bool LooksLikeMedia(const GURL& url,
++                    network::mojom::RequestDestination destination,
++                    std::string_view mime);
++
++bool HeavyForDataSaver(const GURL& url,
++                       network::mojom::RequestDestination destination,
++                       std::string_view mime) {
++  if (SkipsDataSaver(destination)) {
++    return false;
++  }
++  if (destination == network::mojom::RequestDestination::kImage ||
++      destination == network::mojom::RequestDestination::kVideo ||
++      destination == network::mojom::RequestDestination::kAudio) {
++    return true;
++  }
++  if (base::StartsWith(mime, "image/") || base::StartsWith(mime, "video/") ||
++      base::StartsWith(mime, "audio/")) {
++    return true;
++  }
++  if (LooksLikeMedia(url, destination, mime)) {
++    return true;
++  }
++  return PathHasImageSuffix(base::ToLowerASCII(url.path()));
++}
++
+ bool LooksLikeMedia(const GURL& url,
+                     network::mojom::RequestDestination destination,
+                     std::string_view mime) {
+@@ -459,6 +513,16 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
+     if (LooksLikeMedia(url, destination, mime)) {
+       RememberMedia(url);
+     }
++    // Data saver runs before the ad-block early return so it still applies
++    // when the ad blocker is off. The flag defaults to false, and this block
++    // is skipped entirely while it stays false.
++    if (!is_main_frame_ && data_saver_enabled().load() &&
++        url.SchemeIsHTTPOrHTTPS() &&
++        HeavyForDataSaver(url, destination, mime) && delegate_) {
++      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
++                                  "pomelo-data-saver");
++      return;
++    }
+     if (is_main_frame_ || !adblock_enabled().load()) {
+       return;
+     }
+@@ -485,6 +549,10 @@ bool IsAdBlockEnabled() {
+   return adblock_enabled().load();
+ }
+ 
++void SetDataSaverEnabled(bool enabled) {
++  data_saver_enabled().store(enabled);
++}
++
+ std::string GetMediaUrls() {
+   MediaLog& log = media_log();
+   base::AutoLock guard(log.lock);
+diff --git a/chrome/browser/android/pomelo/pomelo_request_throttle.h b/chrome/browser/android/pomelo/pomelo_request_throttle.h
+index f70d14a..588def5 100644
+--- a/chrome/browser/android/pomelo/pomelo_request_throttle.h
++++ b/chrome/browser/android/pomelo/pomelo_request_throttle.h
+@@ -18,6 +18,11 @@ namespace pomelo {
+ 
+ void SetAdBlockEnabled(bool enabled);
+ bool IsAdBlockEnabled();
++
++// Off by default. While on, image, audio, and video subresources are
++// cancelled. Documents, scripts, styles, and fonts still load.
++void SetDataSaverEnabled(bool enabled);
++
+ std::string GetMediaUrls();
+ 
+ // If the user saved a non-Google sync server, append --sync-url before the
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 704304b..6abe735 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
+         Edge swipe
+       </message>
++      <message name="IDS_MENU_POMELO_READ_ALOUD" desc="Menu item that reads the current page aloud, or stops reading. [CHAR_LIMIT=27]">
++        Read aloud
++      </message>
++      <message name="IDS_MENU_POMELO_DATA_SAVER" desc="Menu item that toggles blocking images and heavy media. [CHAR_LIMIT=27]">
++        Data saver
++      </message>
++      <message name="IDS_MENU_POMELO_DOWNLOADS" desc="Menu item that lists media downloads started from page media. [CHAR_LIMIT=27]">
++        Media downloads
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
