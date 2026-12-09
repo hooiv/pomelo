@@ -1,0 +1,720 @@
+Pomelo v18 on top of the v9 series.
+
+Copy link copies the current page URL and confirms with a short message.
+Translate selection sends the selected text, or the page title when nothing
+is selected, to ACTION_TRANSLATE or a process-text translate activity, and
+opens a translate page when no handler exists.
+
+Night mode is Off, Always, or Scheduled. Always keeps the existing dark
+theme, which is what turns website darkening on. Scheduled turns that night
+mode on between a start hour and an end hour and off otherwise. The choice
+is saved. The theme screen keeps its Dark radio; choosing a theme that is
+not the one this schedule is enforcing drops the override.
+
+No fake sync identity.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 3ad62b7..78a766b 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1017,6 +1017,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
++  "java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 7d31a5f..b44fbf2 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -216,6 +216,17 @@ by a child template that "extends" this file.
+       </queries>
+     {% endif %}
+ 
++    <!-- Pomelo hands selected text to a translate app when one is installed. -->
++    <queries>
++        <intent>
++            <action android:name="android.intent.action.TRANSLATE" />
++        </intent>
++        <intent>
++            <action android:name="android.intent.action.PROCESS_TEXT" />
++            <data android:mimeType="text/plain" />
++        </intent>
++    </queries>
++
+     <!-- Set android:largeHeap to "true" to allow more than the default
+          Java heap limit (32Mb on Nexus S, 48Mb on Xoom). -->
+       <application android:name="{% block application_name %}org.chromium.chrome.browser.base.SplitChromeApplication{% endblock %}"
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 26ba319..c280ae1 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -52,6 +52,7 @@ found in the LICENSE file.
+     <item type="id" name="open_recently_closed_tab" />
+     <item type="id" name="open_tab_strip_context_menu" />
+     <item type="id" name="pomelo_ad_block" />
++    <item type="id" name="pomelo_copy_link" />
+     <item type="id" name="pomelo_customize_menu" />
+     <item type="id" name="pomelo_desktop_site" />
+     <item type="id" name="pomelo_devtools_pane" />
+@@ -65,6 +66,7 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_media" />
+     <item type="id" name="pomelo_navigate_back" />
+     <item type="id" name="pomelo_navigate_forward" />
++    <item type="id" name="pomelo_night_mode" />
+     <item type="id" name="pomelo_notes" />
+     <item type="id" name="pomelo_reader" />
+     <item type="id" name="pomelo_reader_look" />
+@@ -75,6 +77,7 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_sync_server" />
+     <item type="id" name="pomelo_tab_group" />
+     <item type="id" name="pomelo_translate" />
++    <item type="id" name="pomelo_translate_selection" />
+     <item type="id" name="pomelo_user_agent" />
+     <item type="id" name="pomelo_userscripts" />
+     <item type="id" name="pomelo_volume_scroll" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index eef93f5..3a7403e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -168,6 +168,7 @@ import org.chromium.chrome.browser.modaldialog.TabModalLifetimeHandler;
+ import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
+ import org.chromium.chrome.browser.multiwindow.MultiInstanceManagerFactory;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.night_mode.PomeloNightSchedule;
+ import org.chromium.chrome.browser.night_mode.SystemNightModeMonitor;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeMessageController;
+@@ -1862,6 +1863,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+     public void onResume() {
+         incrementCounter(ChromePreferenceKeys.UMA_ON_RESUME_COUNTER);
+         super.onResume();
++        PomeloNightSchedule.applySaved();
+     }
+ 
+     @Override
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
+new file mode 100644
+index 0000000..e8c9856
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
+@@ -0,0 +1,197 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.pomelo;
++
++import android.content.ActivityNotFoundException;
++import android.content.ClipData;
++import android.content.ClipboardManager;
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.PackageManager;
++import android.content.pm.ResolveInfo;
++import android.net.Uri;
++import android.widget.Toast;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.night_mode.PomeloNightSchedule;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.content_public.browser.LoadUrlParams;
++import org.chromium.content_public.browser.RenderFrameHost;
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.ui.base.PageTransition;
++import org.chromium.url.GURL;
++import org.json.JSONArray;
++import org.json.JSONException;
++
++import java.util.List;
++import java.util.Locale;
++
++/** Copy link, translate the selection, and the night-mode schedule. */
++@NullMarked
++public class PomeloPhone {
++    private static final String ACTION_TRANSLATE = "android.intent.action.TRANSLATE";
++    private static final String SELECTION_JS =
++            "(function(){var s='';try{s=String(window.getSelection());}"
++                    + "catch(e){s='';}return s;})()";
++    private static final int URL_TEXT_LIMIT = 1500;
++
++    private PomeloPhone() {}
++
++    public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (id == R.id.pomelo_copy_link) {
++            copyLink(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_translate_selection) {
++            translateSelection(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_night_mode) {
++            PomeloNightSchedule.show(activity, null);
++            return true;
++        }
++        return false;
++    }
++
++    private static void copyLink(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        GURL url = tab == null ? null : tab.getUrl();
++        String spec = url == null ? "" : url.getSpec();
++        if (spec == null || spec.isEmpty()) {
++            toast(activity, "No link to copy");
++            return;
++        }
++        ClipboardManager clipboard =
++                (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
++        if (clipboard == null) {
++            toast(activity, "Couldn't copy the link");
++            return;
++        }
++        try {
++            clipboard.setPrimaryClip(ClipData.newPlainText("URL", spec));
++        } catch (RuntimeException e) {
++            toast(activity, "Couldn't copy the link");
++            return;
++        }
++        toast(activity, "Link copied");
++    }
++
++    private static void translateSelection(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        if (tab == null) {
++            toast(activity, "Nothing to translate");
++            return;
++        }
++        WebContents webContents = tab.getWebContents();
++        RenderFrameHost frame = webContents == null ? null : webContents.getMainFrame();
++        if (frame == null || !frame.isRenderFrameLive()) {
++            openTranslate(activity, tab, "");
++            return;
++        }
++        PomeloTools.runOnPage(
++                webContents,
++                SELECTION_JS,
++                json ->
++                        activity.runOnUiThread(
++                                () -> openTranslate(activity, tab, textFromJs(json))));
++    }
++
++    private static void openTranslate(ChromeActivity activity, Tab tab, String selected) {
++        if (activity.isFinishing() || activity.isDestroyed()) return;
++        String text = selected == null ? "" : selected.trim();
++        if (text.isEmpty()) {
++            String title = tab.getTitle();
++            text = title == null ? "" : title.trim();
++        }
++        if (text.isEmpty()) {
++            toast(activity, "Nothing to translate");
++            return;
++        }
++        if (startActionTranslate(activity, text)) return;
++        if (startProcessTextTranslate(activity, text)) return;
++        openTranslateUrl(activity, tab, text);
++    }
++
++    private static boolean startActionTranslate(ChromeActivity activity, String text) {
++        Intent intent = new Intent(ACTION_TRANSLATE);
++        intent.putExtra(Intent.EXTRA_TEXT, text);
++        intent.putExtra(Intent.EXTRA_PROCESS_TEXT, text);
++        return start(activity, intent);
++    }
++
++    private static boolean startProcessTextTranslate(ChromeActivity activity, String text) {
++        PackageManager pm = activity.getPackageManager();
++        Intent probe = new Intent(Intent.ACTION_PROCESS_TEXT);
++        probe.setType("text/plain");
++        List<ResolveInfo> handlers;
++        try {
++            handlers = pm.queryIntentActivities(probe, 0);
++        } catch (RuntimeException e) {
++            return false;
++        }
++        if (handlers == null) return false;
++        for (ResolveInfo info : handlers) {
++            if (info == null || info.activityInfo == null) continue;
++            String pkg = info.activityInfo.packageName;
++            String name = info.activityInfo.name;
++            if (pkg == null || name == null) continue;
++            CharSequence label = info.loadLabel(pm);
++            String blob =
++                    (pkg + " " + name + " " + (label == null ? "" : label))
++                            .toLowerCase(Locale.US);
++            if (!blob.contains("translate")) continue;
++            Intent intent = new Intent(Intent.ACTION_PROCESS_TEXT);
++            intent.setType("text/plain");
++            intent.setComponent(new ComponentName(pkg, name));
++            intent.putExtra(Intent.EXTRA_PROCESS_TEXT, text);
++            intent.putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true);
++            if (start(activity, intent)) return true;
++        }
++        return false;
++    }
++
++    private static void openTranslateUrl(ChromeActivity activity, Tab tab, String text) {
++        String clipped = text.length() > URL_TEXT_LIMIT ? text.substring(0, URL_TEXT_LIMIT) : text;
++        String language = Locale.getDefault().getLanguage();
++        if (language == null || language.isEmpty()) language = "en";
++        String url =
++                "https://translate.google.com/?sl=auto&tl="
++                        + Uri.encode(language)
++                        + "&text="
++                        + Uri.encode(clipped);
++        try {
++            tab.loadUrl(new LoadUrlParams(url, PageTransition.LINK));
++        } catch (RuntimeException e) {
++            toast(activity, "Couldn't open translate");
++        }
++    }
++
++    private static boolean start(ChromeActivity activity, Intent intent) {
++        try {
++            activity.startActivity(intent);
++            return true;
++        } catch (ActivityNotFoundException e) {
++            return false;
++        }
++    }
++
++    private static String textFromJs(@Nullable String json) {
++        if (json == null || json.isEmpty() || "null".equals(json)) return "";
++        try {
++            String text = new JSONArray("[" + json + "]").getString(0);
++            return text == null ? "" : text;
++        } catch (JSONException e) {
++            return "";
++        }
++    }
++
++    private static void toast(Context context, String message) {
++        Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+index 9ba8054..78bab73 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+@@ -26,6 +26,7 @@ import org.chromium.chrome.browser.app.ChromeActivity;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+ import org.chromium.chrome.browser.content.ContentUtils;
++import org.chromium.chrome.browser.night_mode.PomeloNightSchedule;
+ import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.chrome.browser.ui.appmenu.AppMenuItemProperties;
+ import org.chromium.chrome.browser.ui.appmenu.AppMenuItemWithSubmenuProperties;
+@@ -70,6 +71,7 @@ public class PomeloTools {
+ 
+     public static void syncNativeFromPrefs() {
+         ContentUtils.setPomeloAdBlockEnabled(prefs().getBoolean(KEY_ADBLOCK, true));
++        PomeloNightSchedule.applySaved();
+     }
+ 
+     public static boolean handleVolumeKey(ChromeActivity activity, KeyEvent event) {
+@@ -95,6 +97,7 @@ public class PomeloTools {
+         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+         if (PomeloMore.handleMenuAction(activity, id)) return true;
+         if (PomeloFive.handleMenuAction(activity, id)) return true;
++        if (PomeloPhone.handleMenuAction(activity, id)) return true;
+         if (id == R.id.pomelo_float_video) {
+             floatVideo(activity);
+             return true;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index f22f41c..a514872 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -321,6 +321,12 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
+         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
+         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
++        items.add(pomeloItem(R.id.pomelo_copy_link, R.string.menu_pomelo_copy_link));
++        items.add(
++                pomeloItem(
++                        R.id.pomelo_translate_selection,
++                        R.string.menu_pomelo_translate_selection));
++        items.add(pomeloItem(R.id.pomelo_night_mode, R.string.menu_pomelo_night_mode));
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git a/chrome/browser/ui/android/night_mode/BUILD.gn b/chrome/browser/ui/android/night_mode/BUILD.gn
+index c7a8601..bf96c1f 100644
+--- a/chrome/browser/ui/android/night_mode/BUILD.gn
++++ b/chrome/browser/ui/android/night_mode/BUILD.gn
+@@ -15,6 +15,7 @@ android_library("java") {
+     "java/src/org/chromium/chrome/browser/night_mode/NightModeMetrics.java",
+     "java/src/org/chromium/chrome/browser/night_mode/NightModeStateProvider.java",
+     "java/src/org/chromium/chrome/browser/night_mode/NightModeUtils.java",
++    "java/src/org/chromium/chrome/browser/night_mode/PomeloNightSchedule.java",
+     "java/src/org/chromium/chrome/browser/night_mode/RemoteViewsWithNightModeInflater.java",
+     "java/src/org/chromium/chrome/browser/night_mode/SystemNightModeMonitor.java",
+     "java/src/org/chromium/chrome/browser/night_mode/ThemeType.java",
+diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/PomeloNightSchedule.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/PomeloNightSchedule.java
+new file mode 100644
+index 0000000..2ae229b
+--- /dev/null
++++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/PomeloNightSchedule.java
+@@ -0,0 +1,290 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.night_mode;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.ContextWrapper;
++import android.content.SharedPreferences;
++import android.os.Handler;
++import android.os.Looper;
++import android.text.InputType;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.RadioButton;
++import android.widget.RadioGroup;
++import android.widget.TextView;
++
++import androidx.annotation.VisibleForTesting;
++import androidx.appcompat.app.AlertDialog;
++import androidx.preference.Preference;
++import androidx.preference.PreferenceScreen;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++import java.util.Calendar;
++import java.util.Locale;
++
++/**
++ * Pomelo night mode choice: Off, Always, or Scheduled.
++ *
++ * <p>Always uses the existing dark theme, which is the always-on night mode. Off uses the light
++ * theme. Scheduled turns that night mode on from a start hour until an end hour and off otherwise.
++ * Website darkening still follows the theme and the existing darken-websites checkbox. Choosing a
++ * different theme radio, including Dark, drops this override so that toggle keeps working.
++ */
++@NullMarked
++public class PomeloNightSchedule {
++    public static final int MODE_OFF = 0;
++    public static final int MODE_ALWAYS = 1;
++    public static final int MODE_SCHEDULED = 2;
++
++    private static final String KEY_MODE = "pomelo_night_mode";
++    private static final String KEY_START = "pomelo_night_start";
++    private static final String KEY_END = "pomelo_night_end";
++    private static final int DEFAULT_START = 22;
++    private static final int DEFAULT_END = 7;
++
++    private static final Handler sHandler = new Handler(Looper.getMainLooper());
++    private static final Runnable sTick = PomeloNightSchedule::applySaved;
++
++    private PomeloNightSchedule() {}
++
++    /** Adds the night-mode row under the existing theme radios. */
++    public static void addToScreen(PreferenceScreen screen, Context context) {
++        Preference preference = new Preference(context);
++        preference.setPersistent(false);
++        preference.setKey("pomelo_night_schedule");
++        preference.setTitle("Night mode");
++        preference.setSummary(summary());
++        preference.setOnPreferenceClickListener(
++                pref -> {
++                    show(context, () -> preference.setSummary(summary()));
++                    return true;
++                });
++        screen.addPreference(preference);
++    }
++
++    /**
++     * @param onSaved runs after the choice is stored. May be null.
++     */
++    public static void show(Context context, @Nullable Runnable onSaved) {
++        Activity activity = activityFrom(context);
++        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
++
++        SharedPreferences prefs = prefs();
++        int savedMode = savedMode(prefs);
++        int startHour = clampHour(prefs.getInt(KEY_START, DEFAULT_START));
++        int endHour = clampHour(prefs.getInt(KEY_END, DEFAULT_END));
++
++        LinearLayout column = new LinearLayout(activity);
++        column.setOrientation(LinearLayout.VERTICAL);
++        int pad = Math.round(16f * activity.getResources().getDisplayMetrics().density);
++        column.setPadding(pad, pad, pad, pad);
++
++        RadioGroup group = new RadioGroup(activity);
++        RadioButton off = new RadioButton(activity);
++        off.setText("Off");
++        RadioButton always = new RadioButton(activity);
++        always.setText("Always");
++        RadioButton scheduled = new RadioButton(activity);
++        scheduled.setText("Scheduled");
++        group.addView(off);
++        group.addView(always);
++        group.addView(scheduled);
++        if (savedMode == MODE_ALWAYS) {
++            always.setChecked(true);
++        } else if (savedMode == MODE_SCHEDULED) {
++            scheduled.setChecked(true);
++        } else {
++            off.setChecked(true);
++        }
++
++        TextView hours = new TextView(activity);
++        hours.setText("Start and end hour, 0-23. An earlier end runs through midnight.");
++        hours.setPadding(0, pad / 2, 0, 0);
++        EditText start = hourField(activity, "Start hour", startHour);
++        EditText end = hourField(activity, "End hour", endHour);
++        Runnable syncHours =
++                () -> {
++                    boolean enabled = scheduled.isChecked();
++                    start.setEnabled(enabled);
++                    end.setEnabled(enabled);
++                };
++        group.setOnCheckedChangeListener((radioGroup, checkedId) -> syncHours.run());
++        syncHours.run();
++
++        group.setLayoutParams(fieldParams());
++        hours.setLayoutParams(fieldParams());
++        start.setLayoutParams(fieldParams());
++        end.setLayoutParams(fieldParams());
++        column.addView(group);
++        column.addView(hours);
++        column.addView(start);
++        column.addView(end);
++
++        new AlertDialog.Builder(activity)
++                .setTitle("Night mode")
++                .setView(column)
++                .setPositiveButton(
++                        android.R.string.ok,
++                        (dialog, which) -> {
++                            int mode = MODE_OFF;
++                            if (always.isChecked()) {
++                                mode = MODE_ALWAYS;
++                            } else if (scheduled.isChecked()) {
++                                mode = MODE_SCHEDULED;
++                            }
++                            prefs.edit()
++                                    .putInt(KEY_MODE, mode)
++                                    .putInt(KEY_START, readHour(start, startHour))
++                                    .putInt(KEY_END, readHour(end, endHour))
++                                    .apply();
++                            applySaved();
++                            if (onSaved != null) onSaved.run();
++                        })
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    /** Applies a saved choice. Does nothing until the user has picked one. */
++    public static void applySaved() {
++        SharedPreferences prefs = prefs();
++        if (!prefs.contains(KEY_MODE)) {
++            sHandler.removeCallbacks(sTick);
++            return;
++        }
++        int mode = prefs.getInt(KEY_MODE, MODE_OFF);
++        if (mode == MODE_SCHEDULED) {
++            ensureTheme(enforcedTheme(mode));
++            sHandler.removeCallbacks(sTick);
++            sHandler.postDelayed(sTick, millisUntilNextHour());
++            return;
++        }
++        sHandler.removeCallbacks(sTick);
++        if (mode == MODE_ALWAYS) {
++            ensureTheme(ThemeType.DARK);
++        } else if (mode == MODE_OFF) {
++            ensureTheme(ThemeType.LIGHT);
++        }
++    }
++
++    /**
++     * The theme radios changed. A choice other than the one this schedule is enforcing, including
++     * Dark, cancels the override so that radio keeps its own behavior.
++     */
++    public static void noteThemeChoice(int theme) {
++        SharedPreferences prefs = prefs();
++        if (!prefs.contains(KEY_MODE)) return;
++        int mode = prefs.getInt(KEY_MODE, MODE_OFF);
++        if (enforcedTheme(mode) == theme) return;
++        prefs.edit().remove(KEY_MODE).apply();
++        sHandler.removeCallbacks(sTick);
++    }
++
++    public static String summary() {
++        SharedPreferences prefs = prefs();
++        if (!prefs.contains(KEY_MODE)) {
++            return NightModeUtils.getThemeSetting() == ThemeType.DARK ? "Always" : "Off";
++        }
++        int mode = prefs.getInt(KEY_MODE, MODE_OFF);
++        if (mode == MODE_ALWAYS) return "Always";
++        if (mode == MODE_SCHEDULED) {
++            int start = clampHour(prefs.getInt(KEY_START, DEFAULT_START));
++            int end = clampHour(prefs.getInt(KEY_END, DEFAULT_END));
++            return String.format(Locale.US, "Scheduled, %02d:00-%02d:00", start, end);
++        }
++        return "Off";
++    }
++
++    /**
++     * @return whether {@code hour} is inside [start, end). The window wraps past midnight when
++     *     {@code end} is earlier than {@code start}. Equal hours are an empty window.
++     */
++    @VisibleForTesting
++    static boolean inWindow(int start, int end, int hour) {
++        if (start == end) return false;
++        if (start < end) return hour >= start && hour < end;
++        return hour >= start || hour < end;
++    }
++
++    private static int savedMode(SharedPreferences prefs) {
++        if (prefs.contains(KEY_MODE)) return prefs.getInt(KEY_MODE, MODE_OFF);
++        return NightModeUtils.getThemeSetting() == ThemeType.DARK ? MODE_ALWAYS : MODE_OFF;
++    }
++
++    private static @ThemeType int enforcedTheme(int mode) {
++        if (mode == MODE_ALWAYS) return ThemeType.DARK;
++        if (mode == MODE_SCHEDULED) {
++            SharedPreferences prefs = prefs();
++            int start = clampHour(prefs.getInt(KEY_START, DEFAULT_START));
++            int end = clampHour(prefs.getInt(KEY_END, DEFAULT_END));
++            int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
++            return inWindow(start, end, hour) ? ThemeType.DARK : ThemeType.LIGHT;
++        }
++        return ThemeType.LIGHT;
++    }
++
++    private static void ensureTheme(@ThemeType int theme) {
++        if (NightModeUtils.getThemeSetting() == theme) return;
++        NightModeUtils.setThemeSetting(theme);
++    }
++
++    @SuppressWarnings("UseSharedPreferencesManagerFromChromeCheck")
++    private static SharedPreferences prefs() {
++        return ContextUtils.getAppSharedPreferences();
++    }
++
++    private static @Nullable Activity activityFrom(Context context) {
++        Context current = context;
++        while (current instanceof ContextWrapper) {
++            if (current instanceof Activity) return (Activity) current;
++            current = ((ContextWrapper) current).getBaseContext();
++        }
++        return null;
++    }
++
++    private static LinearLayout.LayoutParams fieldParams() {
++        return new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++    }
++
++    private static EditText hourField(Context context, String hint, int value) {
++        EditText field = new EditText(context);
++        field.setHint(hint);
++        field.setInputType(InputType.TYPE_CLASS_NUMBER);
++        field.setText(Integer.toString(value));
++        field.setSelectAllOnFocus(true);
++        return field;
++    }
++
++    private static int readHour(EditText field, int fallback) {
++        try {
++            return clampHour(Integer.parseInt(field.getText().toString().trim()));
++        } catch (NumberFormatException e) {
++            return clampHour(fallback);
++        }
++    }
++
++    private static int clampHour(int hour) {
++        if (hour < 0) return 0;
++        if (hour > 23) return 23;
++        return hour;
++    }
++
++    private static long millisUntilNextHour() {
++        Calendar calendar = Calendar.getInstance();
++        long now = calendar.getTimeInMillis();
++        calendar.set(Calendar.MINUTE, 0);
++        calendar.set(Calendar.SECOND, 0);
++        calendar.set(Calendar.MILLISECOND, 0);
++        calendar.add(Calendar.HOUR_OF_DAY, 1);
++        long delay = calendar.getTimeInMillis() - now;
++        if (delay < 1000L) delay = 1000L;
++        return delay;
++    }
++}
+diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
+index bce64b4..3ad4cb1 100644
+--- a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
++++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
+@@ -7,6 +7,9 @@ package org.chromium.chrome.browser.night_mode.settings;
+ import android.content.Context;
+ import android.os.Bundle;
+ 
++import androidx.preference.Preference;
++import androidx.preference.PreferenceScreen;
++
+ import org.chromium.base.supplier.MonotonicObservableSupplier;
+ import org.chromium.base.supplier.ObservableSuppliers;
+ import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+@@ -14,6 +17,7 @@ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+ import org.chromium.chrome.browser.night_mode.NightModeUtils;
++import org.chromium.chrome.browser.night_mode.PomeloNightSchedule;
+ import org.chromium.chrome.browser.night_mode.R;
+ import org.chromium.chrome.browser.night_mode.ThemeType;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
+@@ -62,6 +66,11 @@ public class ThemeSettingsFragment extends ChromeBaseSettingsFragment
+                         }
+                     }
+                     NightModeUtils.setThemeSetting((int) newValue);
++                    PomeloNightSchedule.noteThemeChoice((int) newValue);
++                    Preference nightMode = findPreference("pomelo_night_schedule");
++                    if (nightMode != null) {
++                        nightMode.setSummary(PomeloNightSchedule.summary());
++                    }
+                     return true;
+                 });
+ 
+@@ -69,6 +78,12 @@ public class ThemeSettingsFragment extends ChromeBaseSettingsFragment
+                 ChromeFeatureList.DARKEN_WEBSITES_CHECKBOX_IN_THEMES_SETTING)) {
+             WebContentsDarkModeMessageController.notifyEventSettingsOpened(getProfile());
+         }
++
++        Context context = getContext();
++        PreferenceScreen screen = getPreferenceScreen();
++        if (context != null && screen != null) {
++            PomeloNightSchedule.addToScreen(screen, context);
++        }
+     }
+ 
+     @Override
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 704304b..a22182e 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
+         Edge swipe
+       </message>
++      <message name="IDS_MENU_POMELO_COPY_LINK" desc="Menu item that copies the current page address. [CHAR_LIMIT=27]">
++        Copy link
++      </message>
++      <message name="IDS_MENU_POMELO_TRANSLATE_SELECTION" desc="Menu item that translates the selected text. [CHAR_LIMIT=27]">
++        Translate selection
++      </message>
++      <message name="IDS_MENU_POMELO_NIGHT_MODE" desc="Menu item that chooses when night mode is on. [CHAR_LIMIT=27]">
++        Night mode
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
