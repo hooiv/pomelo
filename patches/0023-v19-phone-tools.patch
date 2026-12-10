@@ -1,14 +1,5 @@
-Pomelo v19 on top of the v9 series.
-
-Save as PDF prints the current page. Save uses Android's print framework,
-where Save as PDF writes the file. Share exports a PDF through Chromium's
-print pipeline and opens the share sheet. Mute tab toggles audio on the
-current tab, and the menu label shows whether that tab is muted. Remember
-zoom stores each site's zoom in Chromium's host zoom map and restores it
-on a later visit. No fake sync identity.
-
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
-index 3ad62b7..8b37b41 100644
+index 8c37c86..3a522d1 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
 @@ -1017,6 +1017,7 @@ chrome_java_sources = [
@@ -16,27 +7,29 @@ index 3ad62b7..8b37b41 100644
    "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
    "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
 +  "java/src/org/chromium/chrome/browser/pomelo/PomeloNineteen.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloPage.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java",
    "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
-   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
-   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
 diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
-index 26ba319..27b4e20 100644
+index 9fda581..2beed17 100644
 --- a/chrome/android/java/res/values/ids.xml
 +++ b/chrome/android/java/res/values/ids.xml
-@@ -63,11 +63,13 @@ found in the LICENSE file.
+@@ -66,6 +66,7 @@ found in the LICENSE file.
      <item type="id" name="pomelo_group_strip" />
      <item type="id" name="pomelo_incognito_lock" />
      <item type="id" name="pomelo_media" />
 +    <item type="id" name="pomelo_mute_tab" />
      <item type="id" name="pomelo_navigate_back" />
      <item type="id" name="pomelo_navigate_forward" />
-     <item type="id" name="pomelo_notes" />
+     <item type="id" name="pomelo_night_mode" />
+@@ -73,6 +74,7 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_read_aloud" />
      <item type="id" name="pomelo_reader" />
      <item type="id" name="pomelo_reader_look" />
 +    <item type="id" name="pomelo_remember_zoom" />
+     <item type="id" name="pomelo_save_offline" />
      <item type="id" name="pomelo_save_pdf" />
-     <item type="id" name="pomelo_sessions" />
-     <item type="id" name="pomelo_split_root" />
+     <item type="id" name="pomelo_saved_pages" />
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java
 index f887a88..97e6bcb 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java
@@ -518,10 +511,10 @@ index 0000000..9850ab0
 +    }
 +}
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-index 9ba8054..3985d02 100644
+index 514e338..e49901f 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-@@ -92,6 +92,7 @@ public class PomeloTools {
+@@ -95,6 +95,7 @@ public class PomeloTools {
      }
  
      public static boolean handleMenuAction(ChromeActivity activity, int id) {
@@ -529,16 +522,16 @@ index 9ba8054..3985d02 100644
          if (PomeloDesk.handleMenuAction(activity, id)) return true;
          if (PomeloMore.handleMenuAction(activity, id)) return true;
          if (PomeloFive.handleMenuAction(activity, id)) return true;
-@@ -137,6 +138,7 @@ public class PomeloTools {
-         if (webContents == null) return;
+@@ -143,6 +144,7 @@ public class PomeloTools {
          PomeloMore.applyCustomUserAgent(tab);
          PomeloFive.onPageFinished(tab);
+         PomeloPage.onPageFinished(tab);
 +        PomeloNineteen.onPageFinished(tab);
          String code = enabledUserscriptSource();
          if (code.isEmpty()) return;
          runOnPage(webContents, code, null);
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-index f22f41c..d0687f9 100644
+index afa1603..07f1ca3 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 @@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
@@ -546,13 +539,13 @@ index f22f41c..d0687f9 100644
  import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
  import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 +import org.chromium.chrome.browser.pomelo.PomeloNineteen;
+ import org.chromium.chrome.browser.pomelo.PomeloPage;
+ import org.chromium.chrome.browser.pomelo.PomeloPhone;
  import org.chromium.chrome.browser.pomelo.PomeloTools;
- import org.chromium.chrome.browser.profiles.Profile;
- import org.chromium.chrome.browser.readaloud.ReadAloudController;
-@@ -321,6 +322,13 @@ public class MoreToolsItemBuilder {
-         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
-         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
-         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
+@@ -346,6 +347,13 @@ public class MoreToolsItemBuilder {
+                         R.id.pomelo_translate_selection,
+                         R.string.menu_pomelo_translate_selection));
+         items.add(pomeloItem(R.id.pomelo_night_mode, R.string.menu_pomelo_night_mode));
 +        ListItem mute = pomeloItem(R.id.pomelo_mute_tab, R.string.menu_pomelo_mute_tab);
 +        PomeloTools.retitle(mute, PomeloNineteen.muteTitle(mTabModelSelector.getCurrentTab()));
 +        items.add(mute);
@@ -564,12 +557,12 @@ index f22f41c..d0687f9 100644
          return items;
      }
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 704304b..a72b0c8 100644
+index 71502b4..9e57671 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4584,6 +4584,12 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
-       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
-         Edge swipe
+@@ -4623,6 +4623,12 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_NIGHT_MODE" desc="Menu item that chooses when night mode is on. [CHAR_LIMIT=27]">
+         Night mode
        </message>
 +      <message name="IDS_MENU_POMELO_MUTE_TAB" desc="Menu item that mutes or unmutes audio on the current tab. The label shows whether the tab is muted. [CHAR_LIMIT=27]">
 +        Mute tab
