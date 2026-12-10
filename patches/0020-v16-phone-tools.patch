@@ -39,15 +39,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPh
 index 7468ff2..39c26e3 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
-@@ -1,7 +1,3 @@
--// Copyright 2026 The Chromium Authors
--// Use of this source code is governed by a BSD-style license that can be
--// found in the LICENSE file.
--
- package org.chromium.chrome.browser.pomelo;
- 
- import android.app.DownloadManager;
-@@ -13,6 +9,16 @@ import android.database.Cursor;
+@@ -13,6 +13,16 @@ import android.database.Cursor;
  import android.net.Uri;
  import android.speech.tts.TextToSpeech;
  import android.speech.tts.UtteranceProgressListener;
@@ -64,7 +56,7 @@ index 7468ff2..39c26e3 100644
  import android.widget.Toast;
  
  import androidx.appcompat.app.AlertDialog;
-@@ -23,12 +29,31 @@ import org.chromium.build.annotations.Nullable;
+@@ -23,12 +33,31 @@ import org.chromium.build.annotations.Nullable;
  import org.chromium.chrome.R;
  import org.chromium.chrome.browser.app.ChromeActivity;
  import org.chromium.chrome.browser.content.ContentUtils;
@@ -96,7 +88,7 @@ index 7468ff2..39c26e3 100644
  import java.util.ArrayList;
  import java.util.HashMap;
  import java.util.LinkedHashSet;
-@@ -39,6 +64,14 @@ import java.util.Map;
+@@ -39,6 +68,14 @@ import java.util.Map;
  /**
   * Read aloud, an opt-in data saver, and a list of downloads started from the page-media sniffer.
   * The sniffer itself still discovers addresses and enqueues them.
@@ -111,7 +103,7 @@ index 7468ff2..39c26e3 100644
   */
  @NullMarked
  public class PomeloPhone {
-@@ -46,7 +79,10 @@ public class PomeloPhone {
+@@ -46,7 +83,10 @@ public class PomeloPhone {
      private static final String KEY_DOWNLOADS = "pomelo_download_ids";
      private static final int MAX_DOWNLOADS = 40;
      private static final int SPEAK_CHUNK = 3200;
@@ -123,7 +115,7 @@ index 7468ff2..39c26e3 100644
      private static volatile int sSession;
      private static volatile boolean sSpeaking;
      private static int sLeft;
-@@ -97,6 +133,18 @@ public class PomeloPhone {
+@@ -97,6 +137,18 @@ public class PomeloPhone {
              showDownloads(activity);
              return true;
          }
@@ -142,7 +134,7 @@ index 7468ff2..39c26e3 100644
          return false;
      }
  
-@@ -566,6 +614,633 @@ public class PomeloPhone {
+@@ -566,6 +618,633 @@ public class PomeloPhone {
          Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
      }
  
