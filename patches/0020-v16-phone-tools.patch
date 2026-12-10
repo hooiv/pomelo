@@ -1,35 +1,9 @@
-Pomelo v16 on top of the v9 series.
-
-Custom search engines can be added, edited, and chosen as the default. Each
-engine has a keyword. In the address bar, type that keyword, a space, then the
-query. The engines are Chromium template URLs, not a separate search stack.
-
-Save offline keeps a reader-mode article when the page is already distilled,
-and otherwise a text extract styled with the reader theme, font, and width.
-Saved pages open later from the stored HTML, with no network fetch.
-
-A hardware keyboard gets Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+R or F5, and Ctrl+L for
-new tab, close tab, find, reload, and the address bar. Volume keys are
-unchanged. No fake sync identity.
-
-diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
-index 3ad62b7..78a766b 100644
---- a/chrome/android/chrome_java_sources.gni
-+++ b/chrome/android/chrome_java_sources.gni
-@@ -1017,6 +1017,7 @@ chrome_java_sources = [
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
-+  "java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java",
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
-   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
-   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
 diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
-index 26ba319..7b444e8 100644
+index c60c7f3..a023d52 100644
 --- a/chrome/android/java/res/values/ids.xml
 +++ b/chrome/android/java/res/values/ids.xml
-@@ -68,7 +68,10 @@ found in the LICENSE file.
-     <item type="id" name="pomelo_notes" />
+@@ -71,7 +71,10 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_read_aloud" />
      <item type="id" name="pomelo_reader" />
      <item type="id" name="pomelo_reader_look" />
 +    <item type="id" name="pomelo_save_offline" />
@@ -62,19 +36,21 @@ index eef93f5..b866b32 100644
              return true;
          }
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
-new file mode 100644
-index 0000000..ab589d7
---- /dev/null
+index 7468ff2..39c26e3 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
-@@ -0,0 +1,725 @@
-+// Copyright 2026 The Chromium Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+package org.chromium.chrome.browser.pomelo;
-+
-+import android.content.Context;
-+import android.content.SharedPreferences;
+@@ -1,7 +1,3 @@
+-// Copyright 2026 The Chromium Authors
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+ package org.chromium.chrome.browser.pomelo;
+ 
+ import android.app.DownloadManager;
+@@ -13,6 +9,16 @@ import android.database.Cursor;
+ import android.net.Uri;
+ import android.speech.tts.TextToSpeech;
+ import android.speech.tts.UtteranceProgressListener;
 +import android.text.InputType;
 +import android.util.Base64;
 +import android.view.InputDevice;
@@ -85,45 +61,46 @@ index 0000000..ab589d7
 +import android.widget.CheckBox;
 +import android.widget.EditText;
 +import android.widget.LinearLayout;
-+import android.widget.Toast;
-+
-+import androidx.appcompat.app.AlertDialog;
-+
-+import org.chromium.base.ContextUtils;
-+import org.chromium.build.annotations.NullMarked;
-+import org.chromium.build.annotations.Nullable;
-+import org.chromium.chrome.R;
-+import org.chromium.chrome.browser.app.ChromeActivity;
+ import android.widget.Toast;
+ 
+ import androidx.appcompat.app.AlertDialog;
+@@ -23,12 +29,31 @@ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.app.ChromeActivity;
+ import org.chromium.chrome.browser.content.ContentUtils;
 +import org.chromium.chrome.browser.dom_distiller.DomDistillerServiceFactory;
 +import org.chromium.chrome.browser.profiles.Profile;
 +import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
-+import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.chrome.browser.tab.Tab;
 +import org.chromium.components.dom_distiller.core.DistilledPagePrefs;
 +import org.chromium.components.dom_distiller.core.DomDistillerUrlUtils;
 +import org.chromium.components.search_engines.TemplateUrl;
 +import org.chromium.components.search_engines.TemplateUrlService;
 +import org.chromium.content_public.browser.JavaScriptCallback;
 +import org.chromium.content_public.browser.LoadUrlParams;
-+import org.chromium.content_public.browser.RenderFrameHost;
-+import org.chromium.content_public.browser.WebContents;
+ import org.chromium.content_public.browser.RenderFrameHost;
+ import org.chromium.content_public.browser.WebContents;
 +import org.chromium.dom_distiller.mojom.FontFamily;
 +import org.chromium.dom_distiller.mojom.Theme;
 +import org.chromium.url.GURL;
-+import org.json.JSONArray;
-+import org.json.JSONException;
+ import org.json.JSONArray;
+ import org.json.JSONException;
 +import org.json.JSONObject;
 +import org.json.JSONTokener;
-+
+ 
 +import java.io.File;
 +import java.io.FileOutputStream;
 +import java.io.IOException;
 +import java.nio.charset.StandardCharsets;
 +import java.nio.file.Files;
-+import java.util.ArrayList;
-+import java.util.List;
-+import java.util.Locale;
-+
-+/**
+ import java.util.ArrayList;
+ import java.util.HashMap;
+ import java.util.LinkedHashSet;
+@@ -39,6 +64,14 @@ import java.util.Map;
+ /**
+  * Read aloud, an opt-in data saver, and a list of downloads started from the page-media sniffer.
+  * The sniffer itself still discovers addresses and enqueues them.
++ *
 + * Search engines, offline reading copies, and hardware-keyboard shortcuts.
 + *
 + * <p>Search engines are stored with Chromium's template URL service. A keyword is the address-bar
@@ -131,17 +108,25 @@ index 0000000..ab589d7
 + * article when the current page is already distilled, and otherwise keep a text extract styled
 + * with the reader theme, font, and width. Hardware shortcuts run only for a physical alphabetic
 + * keyboard.
-+ */
-+@NullMarked
-+public class PomeloPhone {
+  */
+ @NullMarked
+ public class PomeloPhone {
+@@ -46,7 +79,10 @@ public class PomeloPhone {
+     private static final String KEY_DOWNLOADS = "pomelo_download_ids";
+     private static final int MAX_DOWNLOADS = 40;
+     private static final int SPEAK_CHUNK = 3200;
+-
 +    private static final String KEY_OFFLINE = "pomelo_offline_pages";
 +    private static final String OFFLINE_DIR = "pomelo-offline";
 +    private static final int MAX_SAVED_PAGES = 40;
 +    private static final int MAX_ARTICLE_CHARS = 280000;
-+
-+    private PomeloPhone() {}
-+
-+    public static boolean handleMenuAction(ChromeActivity activity, int id) {
+     private static volatile int sSession;
+     private static volatile boolean sSpeaking;
+     private static int sLeft;
+@@ -97,6 +133,18 @@ public class PomeloPhone {
+             showDownloads(activity);
+             return true;
+         }
 +        if (id == R.id.pomelo_search_engines) {
 +            showSearchEngines(activity);
 +            return true;
@@ -154,9 +139,13 @@ index 0000000..ab589d7
 +            showSavedPages(activity);
 +            return true;
 +        }
-+        return false;
-+    }
-+
+         return false;
+     }
+ 
+@@ -566,6 +614,633 @@ public class PomeloPhone {
+         Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
+     }
+ 
 +    /**
 +     * Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+R, Ctrl+L, and F5 when the event comes from a hardware keyboard.
 +     *
@@ -764,10 +753,6 @@ index 0000000..ab589d7
 +        return activity.getCurrentTabModel().getProfile();
 +    }
 +
-+    private static SharedPreferences prefs() {
-+        return ContextUtils.getAppSharedPreferences();
-+    }
-+
 +    private static EditText singleLine(Context context, String hint) {
 +        EditText input = new EditText(context);
 +        input.setSingleLine(true);
@@ -788,30 +773,17 @@ index 0000000..ab589d7
 +                .replace("\"", "&quot;");
 +    }
 +
-+    private static void toast(Context context, String message) {
-+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
-+    }
-+}
-diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-index 9ba8054..cf74545 100644
---- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-+++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-@@ -95,6 +95,7 @@ public class PomeloTools {
-         if (PomeloDesk.handleMenuAction(activity, id)) return true;
-         if (PomeloMore.handleMenuAction(activity, id)) return true;
-         if (PomeloFive.handleMenuAction(activity, id)) return true;
-+        if (PomeloPhone.handleMenuAction(activity, id)) return true;
-         if (id == R.id.pomelo_float_video) {
-             floatVideo(activity);
-             return true;
+     private static final class DownloadRow {
+         final long id;
+         final String title;
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-index f22f41c..2553177 100644
+index d3e5825..a884e2c 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-@@ -321,6 +321,9 @@ public class MoreToolsItemBuilder {
-         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
-         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
-         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
+@@ -337,6 +337,9 @@ public class MoreToolsItemBuilder {
+         PomeloTools.retitle(dataSaver, PomeloPhone.dataSaverTitle());
+         items.add(dataSaver);
+         items.add(pomeloItem(R.id.pomelo_downloads, R.string.menu_pomelo_downloads));
 +        items.add(pomeloItem(R.id.pomelo_search_engines, R.string.menu_pomelo_search_engines));
 +        items.add(pomeloItem(R.id.pomelo_save_offline, R.string.menu_pomelo_save_offline));
 +        items.add(pomeloItem(R.id.pomelo_saved_pages, R.string.menu_pomelo_saved_pages));
@@ -819,12 +791,12 @@ index f22f41c..2553177 100644
          return items;
      }
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 704304b..08036f7 100644
+index 89281be..88fdfa2 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
-       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
-         Edge swipe
+@@ -4605,6 +4605,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_DOWNLOADS" desc="Menu item that lists media downloads started from page media. [CHAR_LIMIT=27]">
+         Media downloads
        </message>
 +      <message name="IDS_MENU_POMELO_SEARCH_ENGINES" desc="Menu item that adds and chooses search engines. [CHAR_LIMIT=27]">
 +        Search engines
