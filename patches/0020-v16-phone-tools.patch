@@ -1,0 +1,804 @@
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index c60c7f3..a023d52 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -71,7 +71,10 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_read_aloud" />
+     <item type="id" name="pomelo_reader" />
+     <item type="id" name="pomelo_reader_look" />
++    <item type="id" name="pomelo_save_offline" />
+     <item type="id" name="pomelo_save_pdf" />
++    <item type="id" name="pomelo_saved_pages" />
++    <item type="id" name="pomelo_search_engines" />
+     <item type="id" name="pomelo_sessions" />
+     <item type="id" name="pomelo_split_root" />
+     <item type="id" name="pomelo_sync_now" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index eef93f5..b866b32 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -173,6 +173,7 @@ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeMessageController;
+ import org.chromium.chrome.browser.ntp.NewTabPageUma;
+ import org.chromium.chrome.browser.offlinepages.OfflinePageUtils;
++import org.chromium.chrome.browser.pomelo.PomeloPhone;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.omaha.UpdateMenuItemHelper;
+ import org.chromium.chrome.browser.omaha.inline.InAppUpdateController;
+@@ -2204,6 +2205,9 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+         if (PomeloTools.handleVolumeKey(this, event)) {
+             return true;
+         }
++        if (PomeloPhone.handleHardwareKey(this, event)) {
++            return true;
++        }
+         if (mAcceleratorManager != null && mAcceleratorManager.processKeyEvent(event)) {
+             return true;
+         }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
+index 7468ff2..39c26e3 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
+@@ -13,6 +13,16 @@ import android.database.Cursor;
+ import android.net.Uri;
+ import android.speech.tts.TextToSpeech;
+ import android.speech.tts.UtteranceProgressListener;
++import android.text.InputType;
++import android.util.Base64;
++import android.view.InputDevice;
++import android.view.KeyEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.Button;
++import android.widget.CheckBox;
++import android.widget.EditText;
++import android.widget.LinearLayout;
+ import android.widget.Toast;
+ 
+ import androidx.appcompat.app.AlertDialog;
+@@ -23,12 +33,31 @@ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.app.ChromeActivity;
+ import org.chromium.chrome.browser.content.ContentUtils;
++import org.chromium.chrome.browser.dom_distiller.DomDistillerServiceFactory;
++import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
+ import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.components.dom_distiller.core.DistilledPagePrefs;
++import org.chromium.components.dom_distiller.core.DomDistillerUrlUtils;
++import org.chromium.components.search_engines.TemplateUrl;
++import org.chromium.components.search_engines.TemplateUrlService;
++import org.chromium.content_public.browser.JavaScriptCallback;
++import org.chromium.content_public.browser.LoadUrlParams;
+ import org.chromium.content_public.browser.RenderFrameHost;
+ import org.chromium.content_public.browser.WebContents;
++import org.chromium.dom_distiller.mojom.FontFamily;
++import org.chromium.dom_distiller.mojom.Theme;
++import org.chromium.url.GURL;
+ import org.json.JSONArray;
+ import org.json.JSONException;
++import org.json.JSONObject;
++import org.json.JSONTokener;
+ 
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
+ import java.util.ArrayList;
+ import java.util.HashMap;
+ import java.util.LinkedHashSet;
+@@ -39,6 +68,14 @@ import java.util.Map;
+ /**
+  * Read aloud, an opt-in data saver, and a list of downloads started from the page-media sniffer.
+  * The sniffer itself still discovers addresses and enqueues them.
++ *
++ * Search engines, offline reading copies, and hardware-keyboard shortcuts.
++ *
++ * <p>Search engines are stored with Chromium's template URL service. A keyword is the address-bar
++ * shortcut: type the keyword, then a space, then the query. Offline copies keep the reader-mode
++ * article when the current page is already distilled, and otherwise keep a text extract styled
++ * with the reader theme, font, and width. Hardware shortcuts run only for a physical alphabetic
++ * keyboard.
+  */
+ @NullMarked
+ public class PomeloPhone {
+@@ -46,7 +83,10 @@ public class PomeloPhone {
+     private static final String KEY_DOWNLOADS = "pomelo_download_ids";
+     private static final int MAX_DOWNLOADS = 40;
+     private static final int SPEAK_CHUNK = 3200;
+-
++    private static final String KEY_OFFLINE = "pomelo_offline_pages";
++    private static final String OFFLINE_DIR = "pomelo-offline";
++    private static final int MAX_SAVED_PAGES = 40;
++    private static final int MAX_ARTICLE_CHARS = 280000;
+     private static volatile int sSession;
+     private static volatile boolean sSpeaking;
+     private static int sLeft;
+@@ -97,6 +137,18 @@ public class PomeloPhone {
+             showDownloads(activity);
+             return true;
+         }
++        if (id == R.id.pomelo_search_engines) {
++            showSearchEngines(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_save_offline) {
++            saveOffline(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_saved_pages) {
++            showSavedPages(activity);
++            return true;
++        }
+         return false;
+     }
+ 
+@@ -566,6 +618,633 @@ public class PomeloPhone {
+         Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
+     }
+ 
++    /**
++     * Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+R, Ctrl+L, and F5 when the event comes from a hardware keyboard.
++     *
++     * @return true when the event is one of those shortcuts and has been consumed
++     */
++    public static boolean handleHardwareKey(ChromeActivity activity, KeyEvent event) {
++        if (!fromHardwareKeyboard(event)) return false;
++        if (event.isShiftPressed() || event.isAltPressed() || event.isMetaPressed()) return false;
++        int code = event.getKeyCode();
++        boolean ctrl = event.isCtrlPressed();
++        int actionId = 0;
++        if (ctrl && code == KeyEvent.KEYCODE_T) {
++            actionId = R.id.new_tab_menu_id;
++        } else if (ctrl && code == KeyEvent.KEYCODE_W) {
++            actionId = R.id.close_tab;
++        } else if (ctrl && code == KeyEvent.KEYCODE_F) {
++            actionId = R.id.find_in_page_id;
++        } else if (ctrl && code == KeyEvent.KEYCODE_R) {
++            actionId = R.id.reload_menu_id;
++        } else if (ctrl && code == KeyEvent.KEYCODE_L) {
++            actionId = R.id.focus_url_bar;
++        } else if (!ctrl && code == KeyEvent.KEYCODE_F5) {
++            actionId = R.id.reload_menu_id;
++        } else {
++            return false;
++        }
++        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() > 0) {
++            return true;
++        }
++        if (!activity.didFinishNativeInitialization()) return true;
++        activity.onMenuOrKeyboardAction(actionId, /* fromMenu= */ false);
++        return true;
++    }
++
++    private static boolean fromHardwareKeyboard(KeyEvent event) {
++        InputDevice device = InputDevice.getDevice(event.getDeviceId());
++        if (device == null || device.isVirtual()) return false;
++        if ((device.getSources() & InputDevice.SOURCE_KEYBOARD) != InputDevice.SOURCE_KEYBOARD) {
++            return false;
++        }
++        return device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
++    }
++
++    private static void showSearchEngines(ChromeActivity activity) {
++        Profile profile = profileFor(activity);
++        if (profile == null) {
++            toast(activity, "Search engines are not ready");
++            return;
++        }
++        TemplateUrlService service =
++                TemplateUrlServiceFactory.getForProfile(profile.getOriginalProfile());
++        service.runWhenLoaded(
++                () -> {
++                    if (activity.isFinishing() || activity.isDestroyed()) return;
++                    showSearchEngineList(activity, service);
++                });
++    }
++
++    private static void showSearchEngineList(ChromeActivity activity, TemplateUrlService service) {
++        List<TemplateUrl> urls = service.getTemplateUrls();
++        TemplateUrl currentDefault = service.getDefaultSearchEngineTemplateUrl();
++        String defaultKeyword = currentDefault == null ? "" : currentDefault.getKeyword();
++        List<String> keywords = new ArrayList<>();
++        List<String> labels = new ArrayList<>();
++        for (TemplateUrl url : urls) {
++            if (url.getStarterPackId() != 0) continue;
++            String keyword = url.getKeyword();
++            if (keyword.isEmpty()) continue;
++            keywords.add(keyword);
++            String label = url.getShortName() + "  [" + keyword + "]";
++            if (keyword.equals(defaultKeyword)) label = label + "  · default";
++            labels.add(label);
++        }
++        String[] items = labels.toArray(new String[0]);
++        new AlertDialog.Builder(activity)
++                .setTitle("Search engines")
++                .setMessage(
++                        "Type a keyword in the address bar, then a space, then the query. The"
++                                + " marked engine is the default.")
++                .setItems(
++                        items,
++                        (dialog, which) ->
++                                showEngineActions(activity, service, keywords.get(which)))
++                .setPositiveButton("Add", (dialog, which) -> editEngine(activity, service, null))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void showEngineActions(
++            ChromeActivity activity, TemplateUrlService service, String keyword) {
++        TemplateUrl url = service.getTemplateUrlForKeyword(keyword);
++        if (url == null) {
++            toast(activity, "That search engine is gone");
++            return;
++        }
++        TemplateUrl currentDefault = service.getDefaultSearchEngineTemplateUrl();
++        boolean isDefault = currentDefault != null && keyword.equals(currentDefault.getKeyword());
++        boolean managed = service.isDefaultSearchManaged();
++        List<String> actions = new ArrayList<>();
++        if (!managed && !isDefault) actions.add("Use as default");
++        actions.add("Edit");
++        if (!isDefault) actions.add("Delete");
++        String[] labels = actions.toArray(new String[0]);
++        new AlertDialog.Builder(activity)
++                .setTitle(url.getShortName())
++                .setItems(
++                        labels,
++                        (dialog, which) -> {
++                            String action = labels[which];
++                            if ("Use as default".equals(action)) {
++                                service.setSearchEngine(keyword);
++                                toast(activity, "Default search engine updated");
++                                showSearchEngineList(activity, service);
++                            } else if ("Edit".equals(action)) {
++                                editEngine(activity, service, keyword);
++                            } else if ("Delete".equals(action)) {
++                                if (service.removeSearchEngine(keyword)) {
++                                    toast(activity, "Removed " + url.getShortName());
++                                    showSearchEngineList(activity, service);
++                                } else {
++                                    toast(activity, "Can't remove the default search engine");
++                                }
++                            }
++                        })
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void editEngine(
++            ChromeActivity activity, TemplateUrlService service, @Nullable String keyword) {
++        TemplateUrl existing = keyword == null ? null : service.getTemplateUrlForKeyword(keyword);
++        if (keyword != null && existing == null) {
++            toast(activity, "That search engine is gone");
++            return;
++        }
++        boolean lockUrl = existing != null && (existing.getIsPrepopulated()
++                || existing.getProvidingExtensionId() != null);
++        TemplateUrl currentDefault = service.getDefaultSearchEngineTemplateUrl();
++        boolean isDefault =
++                existing != null
++                        && currentDefault != null
++                        && existing.getKeyword().equals(currentDefault.getKeyword());
++
++        LinearLayout form = new LinearLayout(activity);
++        form.setOrientation(LinearLayout.VERTICAL);
++        int pad = (int) (16 * activity.getResources().getDisplayMetrics().density);
++        form.setPadding(pad, pad / 2, pad, 0);
++
++        EditText name = singleLine(activity, "Name");
++        EditText shortcut = singleLine(activity, "Keyword, such as d");
++        EditText address = singleLine(activity, "https://example.com/search?q=%s");
++        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
++        if (existing != null) {
++            name.setText(existing.getShortName());
++            shortcut.setText(existing.getKeyword());
++            address.setText(service.getDisplayUrl(existing));
++            if (lockUrl) address.setEnabled(false);
++        }
++        fillWidth(name);
++        fillWidth(shortcut);
++        fillWidth(address);
++        form.addView(name);
++        form.addView(shortcut);
++        form.addView(address);
++
++        CheckBox asDefault = new CheckBox(activity);
++        asDefault.setText("Use as default");
++        asDefault.setChecked(isDefault || (existing == null && currentDefault == null));
++        // The default engine stays the default until another engine is chosen.
++        if (isDefault || service.isDefaultSearchManaged()) asDefault.setEnabled(false);
++        fillWidth(asDefault);
++        form.addView(asDefault);
++
++        AlertDialog.Builder builder =
++                new AlertDialog.Builder(activity)
++                        .setTitle(existing == null ? "Add search engine" : "Edit search engine")
++                        .setMessage(
++                                "Put %s where the query goes. In the address bar, type the keyword,"
++                                        + " a space, then the query.")
++                        .setView(form)
++                        .setPositiveButton(android.R.string.ok, null)
++                        .setNegativeButton(android.R.string.cancel, null);
++        if (existing != null && !isDefault) {
++            TemplateUrl removing = existing;
++            builder.setNeutralButton(
++                    "Delete",
++                    (dialog, which) -> {
++                        if (service.removeSearchEngine(removing.getKeyword())) {
++                            toast(activity, "Removed " + removing.getShortName());
++                        } else {
++                            toast(activity, "Can't remove the default search engine");
++                        }
++                        showSearchEngineList(activity, service);
++                    });
++        }
++        AlertDialog dialog = builder.create();
++        dialog.show();
++        Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
++        if (save == null) return;
++        save.setOnClickListener(
++                view -> {
++                    if (!commitEngine(
++                            activity, service, existing, lockUrl, name, shortcut, address,
++                            asDefault)) {
++                        return;
++                    }
++                    dialog.dismiss();
++                    showSearchEngineList(activity, service);
++                });
++    }
++
++    private static boolean commitEngine(
++            ChromeActivity activity,
++            TemplateUrlService service,
++            @Nullable TemplateUrl existing,
++            boolean lockUrl,
++            EditText nameField,
++            EditText keywordField,
++            EditText urlField,
++            CheckBox asDefault) {
++        String shortName = nameField.getText().toString().trim();
++        String newKeyword = keywordField.getText().toString().trim();
++        String searchUrl = urlField.getText().toString().trim();
++        if (!service.isSearchEngineNameValid(shortName)) {
++            toast(activity, "That name can't be used");
++            return false;
++        }
++        if (newKeyword.isEmpty() || newKeyword.indexOf(' ') >= 0) {
++            toast(activity, "Keyword is one word, with no spaces");
++            return false;
++        }
++        if (!lockUrl
++                && !searchUrl.contains("%s")
++                && !searchUrl.contains("{searchTerms}")) {
++            toast(activity, "Put %s where the query should go");
++            return false;
++        }
++        boolean saved;
++        if (existing == null) {
++            if (!service.isSearchEngineKeywordValidToAdd(newKeyword)) {
++                toast(activity, "That keyword is already used");
++                return false;
++            }
++            if (!service.isSearchEngineUrlValidToAdd(searchUrl)) {
++                toast(activity, "That search address is not valid");
++                return false;
++            }
++            saved = service.addSearchEngine(shortName, newKeyword, searchUrl);
++        } else {
++            if (!service.isSearchEngineKeywordValidToEdit(newKeyword, existing.getKeyword())) {
++                toast(activity, "That keyword is already used");
++                return false;
++            }
++            String urlToStore = lockUrl ? existing.getURL() : searchUrl;
++            if (!lockUrl
++                    && !service.isSearchEngineUrlValidToEdit(searchUrl, existing.getKeyword())) {
++                toast(activity, "That search address is not valid");
++                return false;
++            }
++            saved =
++                    service.editSearchEngine(
++                            existing.getKeyword(), shortName, newKeyword, urlToStore);
++        }
++        if (!saved) {
++            toast(activity, "Couldn't save that search engine");
++            return false;
++        }
++        if (asDefault.isChecked() && !service.isDefaultSearchManaged()) {
++            service.setSearchEngine(newKeyword);
++        }
++        toast(activity, existing == null ? "Added " + shortName : "Saved " + shortName);
++        return true;
++    }
++
++    private static void saveOffline(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        if (tab == null) {
++            toast(activity, "No page to save");
++            return;
++        }
++        WebContents webContents = tab.getWebContents();
++        RenderFrameHost frame = webContents == null ? null : webContents.getMainFrame();
++        if (webContents == null || frame == null || !frame.isRenderFrameLive()) {
++            toast(activity, "Page is not ready");
++            return;
++        }
++        boolean reader = DomDistillerUrlUtils.isDistilledPage(tab.getUrl());
++        String source = sourceUrl(tab, reader);
++        if (!reader && !isHttpUrl(source)) {
++            toast(activity, "This page can't be saved for offline reading");
++            return;
++        }
++        String css = readerCss(tab);
++        toast(activity, reader ? "Saving the reader page" : "Saving this page");
++        JavaScriptCallback callback =
++                jsonResult ->
++                        activity.runOnUiThread(
++                                () -> finishSave(activity, reader, source, css, jsonResult));
++        PomeloTools.runOnPage(webContents, readableExtractScript(), callback);
++    }
++
++    private static void finishSave(
++            ChromeActivity activity,
++            boolean reader,
++            String source,
++            String css,
++            @Nullable String jsonResult) {
++        if (activity.isFinishing() || activity.isDestroyed()) return;
++        JSONObject payload = parseScriptObject(jsonResult);
++        if (payload == null) {
++            toast(activity, "Couldn't read this page");
++            return;
++        }
++        String title = payload.optString("title", "").trim();
++        if (title.isEmpty()) title = "Saved page";
++        String fragment = payload.optString("html", "");
++        if (fragment.trim().isEmpty()) {
++            toast(activity, "Nothing to save from this page");
++            return;
++        }
++        if (fragment.length() > MAX_ARTICLE_CHARS) {
++            fragment = fragment.substring(0, MAX_ARTICLE_CHARS);
++        }
++        String html = wrapReadable(title, source, fragment, css);
++        try {
++            String id = writeOfflineFile(activity, html);
++            JSONArray catalog = readCatalog();
++            JSONObject row = new JSONObject();
++            row.put("id", id);
++            row.put("title", title);
++            row.put("url", source);
++            row.put("reader", reader);
++            catalog.put(row);
++            trimCatalog(activity, catalog);
++            writeCatalog(catalog);
++            toast(activity, "Saved for offline reading");
++        } catch (IOException | JSONException e) {
++            toast(activity, "Couldn't save this page");
++        }
++    }
++
++    private static void showSavedPages(ChromeActivity activity) {
++        JSONArray catalog = readCatalog();
++        List<JSONObject> rows = new ArrayList<>();
++        List<String> labels = new ArrayList<>();
++        for (int i = 0; i < catalog.length(); i++) {
++            JSONObject row = catalog.optJSONObject(i);
++            if (row == null) continue;
++            String id = row.optString("id", "");
++            if (!id.matches("[0-9]+")) continue;
++            if (!offlineFile(activity, id).isFile()) continue;
++            rows.add(row);
++            String title = row.optString("title", "Saved page");
++            if (row.optBoolean("reader", false)) title = "Reader · " + title;
++            labels.add(title);
++        }
++        if (rows.isEmpty()) {
++            toast(activity, "No saved pages");
++            return;
++        }
++        String[] items = labels.toArray(new String[0]);
++        new AlertDialog.Builder(activity)
++                .setTitle("Saved pages")
++                .setItems(items, (dialog, which) -> showSavedActions(activity, rows.get(which)))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void showSavedActions(ChromeActivity activity, JSONObject row) {
++        String title = row.optString("title", "Saved page");
++        String url = row.optString("url", "");
++        new AlertDialog.Builder(activity)
++                .setTitle(title)
++                .setMessage(url)
++                .setPositiveButton("Open", (dialog, which) -> openSaved(activity, row))
++                .setNeutralButton("Delete", (dialog, which) -> deleteSaved(activity, row))
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private static void openSaved(ChromeActivity activity, JSONObject row) {
++        Tab tab = activity.getActivityTab();
++        if (tab == null) {
++            toast(activity, "No tab to open the page in");
++            return;
++        }
++        String id = row.optString("id", "");
++        File file = offlineFile(activity, id);
++        if (!id.matches("[0-9]+") || !file.isFile()) {
++            toast(activity, "That saved page is missing");
++            return;
++        }
++        String html;
++        try {
++            html = Files.readString(file.toPath());
++        } catch (IOException e) {
++            toast(activity, "Couldn't open that saved page");
++            return;
++        }
++        String source = row.optString("url", "");
++        String base =
++                isHttpUrl(source) ? source : "https://offline.pomelo.local/saved/" + id;
++        String encoded = Base64.encodeToString(html.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
++        LoadUrlParams params =
++                LoadUrlParams.createLoadDataParamsWithBaseUrl(
++                        encoded, "text/html", true, base, base, "utf-8");
++        tab.loadUrl(params);
++    }
++
++    private static void deleteSaved(ChromeActivity activity, JSONObject row) {
++        String id = row.optString("id", "");
++        if (id.matches("[0-9]+")) {
++            File file = offlineFile(activity, id);
++            if (file.isFile() && !file.delete()) {
++                toast(activity, "Couldn't delete that saved page");
++                return;
++            }
++        }
++        JSONArray catalog = readCatalog();
++        JSONArray kept = new JSONArray();
++        for (int i = 0; i < catalog.length(); i++) {
++            JSONObject item = catalog.optJSONObject(i);
++            if (item == null || id.equals(item.optString("id", ""))) continue;
++            kept.put(item);
++        }
++        writeCatalog(kept);
++        toast(activity, "Deleted");
++    }
++
++    /** Article text for offline reading. Original extract; not a third-party readability port. */
++    static String readableExtractScript() {
++        return "(function(){"
++                + "function clip(s,n){s=String(s||'');return s.length>n?s.slice(0,n):s;}"
++                + "var heading=document.querySelector('h1');"
++                + "var title=clip((heading&&heading.textContent)||document.title||'Saved page',180)"
++                + ".replace(/\\s+/g,' ').trim();"
++                + "var root=document.querySelector('article')"
++                + "||document.querySelector('[role=\"main\"]')"
++                + "||document.querySelector('main')"
++                + "||document.querySelector('#content')"
++                + "||document.querySelector('.content')"
++                + "||document.body;"
++                + "if(!root)return JSON.stringify({title:title,html:''});"
++                + "var clone=root.cloneNode(true);"
++                + "var drop='script,style,noscript,iframe,nav,footer,form,svg,canvas,img,video,"
++                + "audio,source,picture,link,object,embed,button';"
++                + "var nodes=clone.querySelectorAll(drop);"
++                + "for(var i=nodes.length-1;i>=0;i--){var node=nodes[i];"
++                + "if(node.parentNode)node.parentNode.removeChild(node);}"
++                + "var all=clone.querySelectorAll('*');"
++                + "for(var j=0;j<all.length;j++){var el=all[j];if(!el.attributes)continue;"
++                + "for(var k=el.attributes.length-1;k>=0;k--){var attr=el.attributes[k];"
++                + "var name=String(attr.name||'').toLowerCase();"
++                + "var value=String(attr.value||'');"
++                + "if(name.indexOf('on')===0||name==='src'||name==='srcset'||name==='style'"
++                + "||value.toLowerCase().indexOf('javascript:')===0){el.removeAttribute(attr.name);}}}"
++                + "var html=clip(clone.innerHTML||'',280000);"
++                + "return JSON.stringify({title:title,html:html});"
++                + "})()";
++    }
++
++    private static String wrapReadable(String title, String source, String fragment, String css) {
++        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
++                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
++                + "<title>"
++                + escapeHtml(title)
++                + "</title><style>"
++                + css
++                + "</style></head><body><article>"
++                + fragment
++                + "</article><p class=\"src\">Saved from "
++                + escapeHtml(source)
++                + "</p></body></html>";
++    }
++
++    private static String readerCss(@Nullable Tab tab) {
++        String bg = "#ffffff";
++        String fg = "#1f1f1f";
++        String font = "sans-serif";
++        String size = "1.05";
++        if (tab != null) {
++            try {
++                DistilledPagePrefs prefs =
++                        DomDistillerServiceFactory.getForProfile(tab.getProfile())
++                                .getDistilledPagePrefs();
++                int theme = prefs.getTheme();
++                if (theme == Theme.DARK) {
++                    bg = "#1c1b19";
++                    fg = "#e8e6e3";
++                } else if (theme == Theme.SEPIA) {
++                    bg = "#f4ecd8";
++                    fg = "#5b4636";
++                }
++                int family = prefs.getFontFamily();
++                if (family == FontFamily.SERIF) {
++                    font = "Georgia, serif";
++                } else if (family == FontFamily.MONOSPACE) {
++                    font = "ui-monospace, monospace";
++                }
++                float scale = prefs.getFontScaling();
++                if (scale >= 0.6f && scale <= 3f) {
++                    size = String.format(Locale.US, "%.2f", scale);
++                }
++            } catch (RuntimeException ignored) {
++                // Reader prefs are optional. The copy still opens.
++            }
++        }
++        int width = prefs().getInt("pomelo_reader_width", 0);
++        String max = width == 1 ? "28em" : width == 2 ? "46em" : "none";
++        return "html,body{background:"
++                + bg
++                + ";color:"
++                + fg
++                + ";}body{margin:0;font-family:"
++                + font
++                + ";font-size:"
++                + size
++                + "rem;line-height:1.55;}article{box-sizing:border-box;max-width:"
++                + max
++                + ";margin:1.25rem auto;padding:0 1.1rem;}p,li{margin:0.75rem 0;}"
++                + ".src{opacity:0.7;font-size:0.85rem;}";
++    }
++
++    private static String sourceUrl(Tab tab, boolean reader) {
++        if (!reader) return tab.getUrl().getSpec();
++        GURL original = DomDistillerUrlUtils.getOriginalUrlFromDistillerUrl(tab.getUrl());
++        if (original.isValid() && isHttpUrl(original.getSpec())) return original.getSpec();
++        return tab.getUrl().getSpec();
++    }
++
++    private static boolean isHttpUrl(String url) {
++        return url.startsWith("http://") || url.startsWith("https://");
++    }
++
++    private static @Nullable JSONObject parseScriptObject(@Nullable String jsonResult) {
++        if (jsonResult == null || jsonResult.isEmpty() || "null".equals(jsonResult)) return null;
++        try {
++            Object value = new JSONTokener(jsonResult).nextValue();
++            if (value instanceof String) {
++                value = new JSONTokener((String) value).nextValue();
++            }
++            if (value instanceof JSONObject) return (JSONObject) value;
++        } catch (JSONException e) {
++            return null;
++        }
++        return null;
++    }
++
++    private static String writeOfflineFile(Context context, String html) throws IOException {
++        File dir = offlineDir(context);
++        long stamp = System.currentTimeMillis();
++        File file = new File(dir, stamp + ".html");
++        while (file.exists()) {
++            stamp++;
++            file = new File(dir, stamp + ".html");
++        }
++        try (FileOutputStream out = new FileOutputStream(file)) {
++            out.write(html.getBytes(StandardCharsets.UTF_8));
++        }
++        return Long.toString(stamp);
++    }
++
++    private static void trimCatalog(Context context, JSONArray catalog) throws JSONException {
++        while (catalog.length() > MAX_SAVED_PAGES) {
++            JSONObject oldest = catalog.optJSONObject(0);
++            catalog.remove(0);
++            if (oldest == null) continue;
++            String id = oldest.optString("id", "");
++            if (id.matches("[0-9]+")) {
++                File file = offlineFile(context, id);
++                if (file.isFile()) file.delete();
++            }
++        }
++    }
++
++    private static JSONArray readCatalog() {
++        String raw = prefs().getString(KEY_OFFLINE, "[]");
++        if (raw == null || raw.isEmpty()) return new JSONArray();
++        try {
++            return new JSONArray(raw);
++        } catch (JSONException e) {
++            return new JSONArray();
++        }
++    }
++
++    private static void writeCatalog(JSONArray catalog) {
++        prefs().edit().putString(KEY_OFFLINE, catalog.toString()).apply();
++    }
++
++    private static File offlineDir(Context context) throws IOException {
++        File dir = new File(context.getFilesDir(), OFFLINE_DIR);
++        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
++            throw new IOException("offline directory");
++        }
++        return dir;
++    }
++
++    private static File offlineFile(Context context, String id) {
++        return new File(new File(context.getFilesDir(), OFFLINE_DIR), id + ".html");
++    }
++
++    private static @Nullable Profile profileFor(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        if (tab != null) return tab.getProfile();
++        return activity.getCurrentTabModel().getProfile();
++    }
++
++    private static EditText singleLine(Context context, String hint) {
++        EditText input = new EditText(context);
++        input.setSingleLine(true);
++        input.setHint(hint);
++        return input;
++    }
++
++    private static void fillWidth(View view) {
++        view.setLayoutParams(
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++    }
++
++    private static String escapeHtml(String value) {
++        return value.replace("&", "&amp;")
++                .replace("<", "&lt;")
++                .replace(">", "&gt;")
++                .replace("\"", "&quot;");
++    }
++
+     private static final class DownloadRow {
+         final long id;
+         final String title;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index d3e5825..a884e2c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -337,6 +337,9 @@ public class MoreToolsItemBuilder {
+         PomeloTools.retitle(dataSaver, PomeloPhone.dataSaverTitle());
+         items.add(dataSaver);
+         items.add(pomeloItem(R.id.pomelo_downloads, R.string.menu_pomelo_downloads));
++        items.add(pomeloItem(R.id.pomelo_search_engines, R.string.menu_pomelo_search_engines));
++        items.add(pomeloItem(R.id.pomelo_save_offline, R.string.menu_pomelo_save_offline));
++        items.add(pomeloItem(R.id.pomelo_saved_pages, R.string.menu_pomelo_saved_pages));
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 89281be..88fdfa2 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4605,6 +4605,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_DOWNLOADS" desc="Menu item that lists media downloads started from page media. [CHAR_LIMIT=27]">
+         Media downloads
+       </message>
++      <message name="IDS_MENU_POMELO_SEARCH_ENGINES" desc="Menu item that adds and chooses search engines. [CHAR_LIMIT=27]">
++        Search engines
++      </message>
++      <message name="IDS_MENU_POMELO_SAVE_OFFLINE" desc="Menu item that saves the page for offline reading. [CHAR_LIMIT=27]">
++        Save offline
++      </message>
++      <message name="IDS_MENU_POMELO_SAVED_PAGES" desc="Menu item that lists pages saved for offline reading. [CHAR_LIMIT=27]">
++        Saved pages
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>
