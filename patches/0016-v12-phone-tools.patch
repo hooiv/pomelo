@@ -1,36 +1,17 @@
-Pomelo v12 phone tools on top of the v9 series.
-
-Read the current page with Android text-to-speech. The overflow item is
-Read aloud while idle and Stop reading while speech is in progress.
-
-Data saver stays off until the user turns it on. While it is on, the
-existing request throttle cancels image, audio, and video subresources.
-Documents, scripts, styles, and fonts still load, and main-frame
-navigations are not cancelled. The media sniffer still records addresses
-before a cancel. Turning data saver off leaves request handling as it was.
-
-Page media still lists addresses and still enqueues them with Android
-DownloadManager. Media downloads lists those transfers with status and
-progress, and can open a finished file, cancel a running one, or retry a
-failed or system-paused one. Android DownloadManager has no pause or
-resume method, so those controls are not added.
-
-No fake sync identity.
-
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
-index 3ad62b7..78a766b 100644
+index 0acc8dc..8c37c86 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
-@@ -1017,6 +1017,7 @@ chrome_java_sources = [
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
+@@ -1018,6 +1018,7 @@ chrome_java_sources = [
    "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
    "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloPage.java",
 +  "java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java",
    "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
    "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
    "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
 diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
-index 26ba319..c9dfc5e 100644
+index 5fc1892..c60c7f3 100644
 --- a/chrome/android/java/res/values/ids.xml
 +++ b/chrome/android/java/res/values/ids.xml
 @@ -53,8 +53,10 @@ found in the LICENSE file.
@@ -643,7 +624,7 @@ index 0000000..7468ff2
 +    }
 +}
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-index 9ba8054..d61536d 100644
+index 47297d4..1d54038 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
 @@ -70,6 +70,7 @@ public class PomeloTools {
@@ -654,15 +635,15 @@ index 9ba8054..d61536d 100644
      }
  
      public static boolean handleVolumeKey(ChromeActivity activity, KeyEvent event) {
-@@ -95,6 +96,7 @@ public class PomeloTools {
-         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+@@ -96,6 +97,7 @@ public class PomeloTools {
          if (PomeloMore.handleMenuAction(activity, id)) return true;
          if (PomeloFive.handleMenuAction(activity, id)) return true;
+         if (PomeloPage.handleMenuAction(activity, id)) return true;
 +        if (PomeloPhone.handleMenuAction(activity, id)) return true;
          if (id == R.id.pomelo_float_video) {
              floatVideo(activity);
              return true;
-@@ -267,7 +269,7 @@ public class PomeloTools {
+@@ -269,7 +271,7 @@ public class PomeloTools {
                  .show();
      }
  
@@ -671,7 +652,7 @@ index 9ba8054..d61536d 100644
          try {
              DownloadManager manager =
                      (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-@@ -281,7 +283,9 @@ public class PomeloTools {
+@@ -283,7 +285,9 @@ public class PomeloTools {
              String name = Uri.parse(url).getLastPathSegment();
              if (name == null || name.isEmpty()) name = "media";
              request.setTitle(name);
@@ -683,21 +664,21 @@ index 9ba8054..d61536d 100644
          } catch (RuntimeException e) {
              toast(activity, "Could not download that address");
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-index f22f41c..de01173 100644
+index bd474b3..d3e5825 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-@@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
- import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+@@ -18,6 +18,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
  import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
  import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+ import org.chromium.chrome.browser.pomelo.PomeloPage;
 +import org.chromium.chrome.browser.pomelo.PomeloPhone;
  import org.chromium.chrome.browser.pomelo.PomeloTools;
  import org.chromium.chrome.browser.profiles.Profile;
  import org.chromium.chrome.browser.readaloud.ReadAloudController;
-@@ -321,6 +322,13 @@ public class MoreToolsItemBuilder {
-         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
-         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
-         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
+@@ -329,6 +330,13 @@ public class MoreToolsItemBuilder {
+         ListItem https = pomeloItem(R.id.pomelo_https_only, R.string.menu_pomelo_https_only);
+         PomeloPage.retitleHttps(https, currentProfile());
+         items.add(https);
 +        ListItem readAloud = pomeloItem(R.id.pomelo_read_aloud, R.string.menu_pomelo_read_aloud);
 +        PomeloTools.retitle(readAloud, PomeloPhone.readAloudTitle());
 +        items.add(readAloud);
@@ -858,12 +839,12 @@ index f70d14a..588def5 100644
  
  // If the user saved a non-Google sync server, append --sync-url before the
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 704304b..6abe735 100644
+index 9aba62b..89281be 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
-       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
-         Edge swipe
+@@ -4596,6 +4596,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_HTTPS_ONLY" desc="Menu item that upgrades HTTP pages to HTTPS. [CHAR_LIMIT=27]">
+         HTTPS only
        </message>
 +      <message name="IDS_MENU_POMELO_READ_ALOUD" desc="Menu item that reads the current page aloud, or stops reading. [CHAR_LIMIT=27]">
 +        Read aloud
