@@ -1,0 +1,1304 @@
+Pomelo v10 on top of the v9 series.
+
+User styles are CSS pasted for one host or every site, and each style can be
+turned off. Capture page saves a full-page image when Chromium's paint preview
+can make one, and otherwise stitches what is on screen. Page QR code shows the
+address and can be shared or saved. HTTPS only turns on Chromium's strict
+HTTPS-First setting, which upgrades http navigations and falls back when https
+is not available.
+
+No fake sync identity.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 3ad62b7..0acc8dc 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1017,6 +1017,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
++  "java/src/org/chromium/chrome/browser/pomelo/PomeloPage.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
+   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 26ba319..5fc1892 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -77,6 +77,10 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_translate" />
+     <item type="id" name="pomelo_user_agent" />
+     <item type="id" name="pomelo_userscripts" />
++    <item type="id" name="pomelo_capture_page" />
++    <item type="id" name="pomelo_https_only" />
++    <item type="id" name="pomelo_page_qr" />
++    <item type="id" name="pomelo_userstyles" />
+     <item type="id" name="pomelo_volume_scroll" />
+     <item type="id" name="print_id" />
+     <item type="id" name="quit_chrome" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPage.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPage.java
+new file mode 100644
+index 0000000..7669c8d
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPage.java
+@@ -0,0 +1,1139 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.pomelo;
++
++import android.content.ClipData;
++import android.content.ContentResolver;
++import android.content.ContentValues;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.Paint;
++import android.graphics.Point;
++import android.graphics.Rect;
++import android.graphics.RectF;
++import android.net.Uri;
++import android.os.Environment;
++import android.os.Handler;
++import android.os.Looper;
++import android.provider.MediaStore;
++import android.text.InputType;
++import android.util.Size;
++import android.view.Gravity;
++import android.view.PixelCopy;
++import android.view.View;
++import android.view.Window;
++import android.widget.Button;
++import android.widget.CheckBox;
++import android.widget.EditText;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AlertDialog;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.safe_browsing.AdvancedProtectionStatusManagerAndroidBridge;
++import org.chromium.chrome.browser.share.long_screenshots.bitmap_generation.EntryManager;
++import org.chromium.chrome.browser.share.long_screenshots.bitmap_generation.LongScreenshotsEntry;
++import org.chromium.chrome.browser.share.qrcode.QRCodeGenerator;
++import org.chromium.chrome.browser.ssl.HttpsFirstModeBridge;
++import org.chromium.chrome.browser.ssl.HttpsFirstModeSetting;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tabmodel.TabModel;
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
++import org.chromium.url.GURL;
++
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.IOException;
++import java.io.OutputStream;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++import java.util.concurrent.atomic.AtomicBoolean;
++
++/**
++ * Page tools: user CSS, a full-page image, a QR code for the address, and strict HTTPS-only mode.
++ * HTTPS upgrades go through Chromium's HTTPS-First setting, which falls back when HTTPS fails.
++ */
++@NullMarked
++public class PomeloPage {
++    private static final String KEY_STYLES = "pomelo_userstyles";
++    private static final int MAX_CSS_CHARS = 200_000;
++    private static final int MAX_SLICES = 8;
++    private static final int SCROLL_DELAY_MS = 280;
++    private static final int PAINT_TIMEOUT_MS = 12_000;
++    private static final int MEASURE_TIMEOUT_MS = 2_000;
++    private static final long MAX_SAVED_BYTES = 48L * 1024L * 1024L;
++    private static final int MAX_SAVED_DIMENSION = 8192;
++    private static final AtomicBoolean sCaptureBusy = new AtomicBoolean();
++
++    private PomeloPage() {}
++
++    private static SharedPreferences prefs() {
++        return ContextUtils.getAppSharedPreferences();
++    }
++
++    public static boolean handleMenuAction(ChromeActivity activity, int id) {
++        if (id == R.id.pomelo_userstyles) {
++            showStyles(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_capture_page) {
++            capturePage(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_page_qr) {
++            showQr(activity);
++            return true;
++        }
++        if (id == R.id.pomelo_https_only) {
++            toggleHttps(activity);
++            return true;
++        }
++        return false;
++    }
++
++    /** Menu title for the HTTPS-only switch. Leaves the resource title when prefs are not ready. */
++    public static void retitleHttps(ListItem item, @Nullable Profile profile) {
++        String title = httpsTitle(profile);
++        if (title != null) PomeloTools.retitle(item, title);
++    }
++
++    /** Injects enabled user CSS for this page, or removes the style when none apply. */
++    public static void onPageFinished(@Nullable Tab tab) {
++        if (tab == null) return;
++        GURL url = tab.getUrl();
++        String scheme = url.getScheme();
++        if (!"http".equals(scheme) && !"https".equals(scheme)) return;
++        WebContents webContents = tab.getWebContents();
++        if (webContents == null) return;
++        PomeloTools.runOnPage(webContents, styleScript(cssForHost(url.getHost())), null);
++    }
++
++    static String styleScript(String css) {
++        return "(function(){"
++                + "var css="
++                + JSONObject.quote(css)
++                + ";"
++                + "var id='pomelo-userstyle';"
++                + "function apply(){"
++                + "var parent=document.head||document.documentElement;"
++                + "if(!parent)return;"
++                + "var el=document.getElementById(id);"
++                + "if(!css){if(el)el.remove();return;}"
++                + "if(!el){el=document.createElement('style');el.id=id;parent.appendChild(el);}"
++                + "if(el.textContent!==css)el.textContent=css;}"
++                + "apply();"
++                + "var root=document.documentElement||document;"
++                + "if(css&&root&&!window.__pomeloUserstyleWatch){"
++                + "window.__pomeloUserstyleWatch=1;"
++                + "new MutationObserver(function(){if(!document.getElementById(id))apply();})"
++                + ".observe(root,{childList:true,subtree:true});}"
++                + "})()";
++    }
++
++    static String measureScript() {
++        return "(function(){"
++                + "var d=document.scrollingElement||document.documentElement||document.body;"
++                + "if(!d)return {y:0,h:0,v:0};"
++                + "var v=window.innerHeight||d.clientHeight||0;"
++                + "return {y:(window.scrollY||d.scrollTop)|0,h:d.scrollHeight|0,v:v|0};"
++                + "})()";
++    }
++
++    static String scrollScript(int y) {
++        return "(function(){"
++                + "var d=document.scrollingElement||document.documentElement||document.body;"
++                + "if(!d)return 0;"
++                + "var top="
++                + y
++                + ";"
++                + "d.scrollTop=top;try{window.scrollTo(0,top);}catch(e){}"
++                + "return (window.scrollY||d.scrollTop)|0;"
++                + "})()";
++    }
++
++    private static @Nullable String httpsTitle(@Nullable Profile profile) {
++        if (profile == null) return null;
++        try {
++            if (AdvancedProtectionStatusManagerAndroidBridge.isUnderAdvancedProtection()) {
++                return "HTTPS only: managed";
++            }
++            HttpsFirstModeBridge bridge = new HttpsFirstModeBridge(profile);
++            if (bridge.isManaged()) return "HTTPS only: managed";
++            int setting = bridge.getCurrentSetting();
++            if (setting == HttpsFirstModeSetting.ENABLED_FULL) return "HTTPS only: on";
++            if (setting == HttpsFirstModeSetting.ENABLED_BALANCED) return "HTTPS only: balanced";
++            return "HTTPS only: off";
++        } catch (RuntimeException ex) {
++            return null;
++        }
++    }
++
++    private static void toggleHttps(ChromeActivity activity) {
++        if (!activity.didFinishNativeInitialization()) {
++            toast(activity, "HTTPS only is not ready");
++            return;
++        }
++        Profile profile = profileFor(activity);
++        if (profile == null) {
++            toast(activity, "HTTPS only is not ready");
++            return;
++        }
++        try {
++            if (AdvancedProtectionStatusManagerAndroidBridge.isUnderAdvancedProtection()) {
++                toast(activity, "HTTPS only is managed");
++                return;
++            }
++            HttpsFirstModeBridge bridge = new HttpsFirstModeBridge(profile);
++            if (bridge.isManaged()) {
++                toast(activity, "HTTPS only is managed");
++                return;
++            }
++            boolean enable = bridge.getCurrentSetting() != HttpsFirstModeSetting.ENABLED_FULL;
++            bridge.updatePrefs(
++                    enable ? HttpsFirstModeSetting.ENABLED_FULL : HttpsFirstModeSetting.DISABLED);
++            toast(
++                    activity,
++                    enable
++                            ? "HTTPS only on. HTTP pages upgrade when they can."
++                            : "HTTPS only off");
++        } catch (RuntimeException ex) {
++            toast(activity, "HTTPS only is not ready");
++        }
++    }
++
++    private static @Nullable Profile profileFor(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        if (tab != null) return tab.getProfile();
++        try {
++            return activity.getCurrentTabModel().getProfile();
++        } catch (RuntimeException ex) {
++            return null;
++        }
++    }
++
++    private static void showQr(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        if (tab == null) {
++            toast(activity, "No page to share");
++            return;
++        }
++        String url = tab.getUrl().getSpec();
++        if (url.isEmpty()) {
++            toast(activity, "This page has no address");
++            return;
++        }
++        Bitmap qr;
++        try {
++            qr = QRCodeGenerator.generateBitmap(url);
++        } catch (RuntimeException ex) {
++            qr = null;
++        }
++        if (qr == null) {
++            toast(activity, "This address is too long for a QR code");
++            return;
++        }
++        Bitmap card = qrCard(qr, url);
++        if (card != qr) qr.recycle();
++        presentImage(activity, card, "QR code", url, "Saved the QR code");
++    }
++
++    private static Bitmap qrCard(Bitmap qr, String url) {
++        int pad = 24;
++        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        paint.setColor(Color.BLACK);
++        paint.setTextSize(32f);
++        int textWidth = Math.max(qr.getWidth(), 280);
++        int count = paint.breakText(url, true, textWidth, null);
++        String line = url;
++        if (count > 0 && count < url.length()) {
++            line = url.substring(0, Math.max(1, count - 1)) + "\u2026";
++        }
++        int width = Math.max(qr.getWidth(), textWidth) + pad * 2;
++        int height = qr.getHeight() + pad * 3 + 40;
++        Bitmap card = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(card);
++        canvas.drawColor(Color.WHITE);
++        canvas.drawBitmap(qr, (width - qr.getWidth()) / 2f, pad, null);
++        canvas.drawText(line, pad, qr.getHeight() + pad * 2f + 32f, paint);
++        return card;
++    }
++
++    private static void capturePage(ChromeActivity activity) {
++        Tab tab = activity.getActivityTab();
++        if (tab == null || tab.getWebContents() == null) {
++            toast(activity, "No page to capture");
++            return;
++        }
++        if (!sCaptureBusy.compareAndSet(false, true)) {
++            toast(activity, "Already capturing this page");
++            return;
++        }
++        toast(activity, "Capturing the page");
++        new PageCapture(activity, tab).start();
++    }
++
++    private static void endCapture() {
++        sCaptureBusy.set(false);
++    }
++
++    private static final class PageCapture {
++        private final ChromeActivity mActivity;
++        private final Tab mTab;
++        private final String mUrl;
++        private final AtomicBoolean mFinished = new AtomicBoolean();
++        private boolean mRequested;
++        private @Nullable EntryManager mManager;
++
++        PageCapture(ChromeActivity activity, Tab tab) {
++            mActivity = activity;
++            mTab = tab;
++            mUrl = tab.getUrl().getSpec();
++        }
++
++        void start() {
++            View decor = decorView();
++            if (decor != null) {
++                decor.postDelayed(this::failToScroll, PAINT_TIMEOUT_MS);
++            }
++            try {
++                mManager = new EntryManager(mActivity, mTab, /* inMemory= */ true);
++                mManager.addBitmapGeneratorObserver(
++                        new EntryManager.BitmapGeneratorObserver() {
++                            @Override
++                            public void onStatusChange(int status) {
++                                if (status == LongScreenshotsEntry.EntryStatus.INSUFFICIENT_MEMORY
++                                        || status
++                                                == LongScreenshotsEntry.EntryStatus
++                                                        .GENERATION_ERROR) {
++                                    mActivity.runOnUiThread(PageCapture.this::failToScroll);
++                                }
++                            }
++
++                            @Override
++                            public void onCompositorReady(Size contentSize, Point scrollOffset) {
++                                mActivity.runOnUiThread(PageCapture.this::requestBitmap);
++                            }
++                        });
++            } catch (RuntimeException | UnsatisfiedLinkError ex) {
++                failToScroll();
++            }
++        }
++
++        private void requestBitmap() {
++            if (mFinished.get() || mRequested || mManager == null) return;
++            mRequested = true;
++            LongScreenshotsEntry entry;
++            try {
++                entry = mManager.generateFullpageEntry();
++            } catch (RuntimeException ex) {
++                failToScroll();
++                return;
++            }
++            entry.setListener(
++                    status -> {
++                        if (status == LongScreenshotsEntry.EntryStatus.BITMAP_GENERATED) {
++                            Bitmap bitmap = entry.getBitmap();
++                            if (bitmap != null) {
++                                mActivity.runOnUiThread(() -> succeed(bitmap));
++                                return;
++                            }
++                        }
++                        if (status == LongScreenshotsEntry.EntryStatus.BITMAP_GENERATION_IN_PROGRESS
++                                || status == LongScreenshotsEntry.EntryStatus.CAPTURE_IN_PROGRESS
++                                || status == LongScreenshotsEntry.EntryStatus.CAPTURE_COMPLETE) {
++                            return;
++                        }
++                        mActivity.runOnUiThread(PageCapture.this::failToScroll);
++                    });
++        }
++
++        private void succeed(Bitmap bitmap) {
++            if (!mFinished.compareAndSet(false, true)) return;
++            destroyManager();
++            presentImage(mActivity, bitmap, "Page image", mUrl, "Saved the page");
++        }
++
++        private void failToScroll() {
++            if (!mFinished.compareAndSet(false, true)) return;
++            destroyManager();
++            scrollCapture();
++        }
++
++        private void destroyManager() {
++            EntryManager manager = mManager;
++            mManager = null;
++            if (manager != null) manager.destroy();
++        }
++
++        private void scrollCapture() {
++            if (mActivity.isFinishing() || mActivity.isDestroyed()) {
++                endCapture();
++                return;
++            }
++            WebContents webContents = mTab.getWebContents();
++            View view = contentView();
++            Window window = mActivity.getWindow();
++            if (webContents == null
++                    || view == null
++                    || window == null
++                    || view.getWidth() < 1
++                    || view.getHeight() < 1) {
++                endCapture();
++                toast(mActivity, "Can't capture this page");
++                return;
++            }
++            Rect rect = viewRect(view, window);
++            if (rect.width() < 1 || rect.height() < 1) {
++                endCapture();
++                toast(mActivity, "Can't capture this page");
++                return;
++            }
++            AtomicBoolean measured = new AtomicBoolean();
++            View decor = window.getDecorView();
++            decor.postDelayed(
++                    () -> {
++                        if (measured.compareAndSet(false, true)) {
++                            copyVisible(window, rect, "Saved the visible page");
++                        }
++                    },
++                    MEASURE_TIMEOUT_MS);
++            PomeloTools.runOnPage(
++                    webContents,
++                    measureScript(),
++                    json ->
++                            mActivity.runOnUiThread(
++                                    () -> {
++                                        if (!measured.compareAndSet(false, true)) return;
++                                        captureSlices(
++                                                webContents,
++                                                window,
++                                                view,
++                                                rect,
++                                                parseMetrics(json));
++                                    }));
++        }
++
++        private void captureSlices(
++                WebContents webContents, Window window, View view, Rect rect, Metrics metrics) {
++            int viewport = metrics.viewport;
++            int slices = 1;
++            if (viewport > 0 && metrics.height > viewport + 2) {
++                int needed = (metrics.height + viewport - 1) / viewport;
++                slices = Math.min(MAX_SLICES, Math.max(1, needed));
++            }
++            if (slices <= 1) {
++                copyVisible(window, rect, "Saved the visible page");
++                return;
++            }
++            boolean capped = metrics.height > viewport * (long) MAX_SLICES;
++            List<Bitmap> parts = new ArrayList<>();
++            captureSlice(
++                    webContents, window, view, rect, metrics, parts, 0, slices, -1, capped);
++        }
++
++        private void captureSlice(
++                WebContents webContents,
++                Window window,
++                View view,
++                Rect rect,
++                Metrics metrics,
++                List<Bitmap> parts,
++                int index,
++                int slices,
++                int previousScroll,
++                boolean capped) {
++            int maxScroll = Math.max(0, metrics.height - metrics.viewport);
++            int target = Math.min(index * metrics.viewport, maxScroll);
++            PomeloTools.runOnPage(
++                    webContents,
++                    scrollScript(target),
++                    json -> {
++                        if (json == null || "null".equals(json.trim())) {
++                            mActivity.runOnUiThread(
++                                    () -> {
++                                        if (parts.isEmpty()) {
++                                            copyVisible(window, rect, "Saved the visible page");
++                                        } else {
++                                            finishScroll(webContents, metrics.y, parts, capped);
++                                        }
++                                    });
++                            return;
++                        }
++                        int actual = parseInt(json, target);
++                        view.postDelayed(
++                                () ->
++                                        pixelCopy(
++                                                window,
++                                                rect,
++                                                bitmap ->
++                                                        mActivity.runOnUiThread(
++                                                                () ->
++                                                                        onSlice(
++                                                                                webContents,
++                                                                                window,
++                                                                                view,
++                                                                                rect,
++                                                                                metrics,
++                                                                                parts,
++                                                                                index,
++                                                                                slices,
++                                                                                previousScroll,
++                                                                                actual,
++                                                                                capped,
++                                                                                bitmap))),
++                                SCROLL_DELAY_MS);
++                    });
++        }
++
++        private void onSlice(
++                WebContents webContents,
++                Window window,
++                View view,
++                Rect rect,
++                Metrics metrics,
++                List<Bitmap> parts,
++                int index,
++                int slices,
++                int previousScroll,
++                int actual,
++                boolean capped,
++                @Nullable Bitmap bitmap) {
++            if (bitmap == null) {
++                finishScroll(webContents, metrics.y, parts, false);
++                return;
++            }
++            if (index > 0 && actual <= previousScroll) {
++                bitmap.recycle();
++                finishScroll(webContents, metrics.y, parts, false);
++                return;
++            }
++            int overlapCss = index == 0 ? 0 : previousScroll + metrics.viewport - actual;
++            Bitmap piece = cropTop(bitmap, overlapPixels(bitmap, overlapCss, metrics.viewport));
++            if (piece != null) parts.add(piece);
++            int maxScroll = Math.max(0, metrics.height - metrics.viewport);
++            boolean last = index + 1 >= slices || actual >= maxScroll;
++            if (last) {
++                finishScroll(webContents, metrics.y, parts, capped && index + 1 >= slices);
++                return;
++            }
++            captureSlice(
++                    webContents,
++                    window,
++                    view,
++                    rect,
++                    metrics,
++                    parts,
++                    index + 1,
++                    slices,
++                    actual,
++                    capped);
++        }
++
++        private void finishScroll(
++                WebContents webContents, int originalY, List<Bitmap> parts, boolean capped) {
++            PomeloTools.runOnPage(webContents, scrollScript(originalY), null);
++            if (parts.isEmpty()) {
++                endCapture();
++                toast(mActivity, "Can't capture this page");
++                return;
++            }
++            int count = parts.size();
++            try {
++                Bitmap stitched = stitch(parts);
++                if (stitched == null) {
++                    endCapture();
++                    toast(mActivity, "Can't capture this page");
++                    return;
++                }
++                String note;
++                if (count <= 1) {
++                    note = "Saved the visible page";
++                } else if (capped) {
++                    note = "Saved the top of the page";
++                } else {
++                    note = "Saved the page in sections";
++                }
++                presentImage(mActivity, stitched, "Page image", mUrl, note);
++            } catch (OutOfMemoryError ex) {
++                endCapture();
++                toast(mActivity, "The page is too large to capture");
++            }
++        }
++
++        private void copyVisible(Window window, Rect rect, String note) {
++            pixelCopy(
++                    window,
++                    rect,
++                    bitmap ->
++                            mActivity.runOnUiThread(
++                                    () -> {
++                                        if (bitmap == null) {
++                                            endCapture();
++                                            toast(mActivity, "Can't capture this page");
++                                            return;
++                                        }
++                                        presentImage(mActivity, bitmap, "Page image", mUrl, note);
++                                    }));
++        }
++
++        private @Nullable View contentView() {
++            View view = mActivity.findViewById(R.id.compositor_view_holder);
++            if (view != null) return view;
++            return mTab.getView();
++        }
++
++        private @Nullable View decorView() {
++            Window window = mActivity.getWindow();
++            return window == null ? null : window.getDecorView();
++        }
++    }
++
++    private static int overlapPixels(Bitmap bitmap, int overlapCss, int viewportCss) {
++        if (overlapCss <= 0 || viewportCss <= 0) return 0;
++        if (overlapCss >= viewportCss) return bitmap.getHeight();
++        return Math.round(overlapCss * (bitmap.getHeight() / (float) viewportCss));
++    }
++
++    private static @Nullable Bitmap cropTop(Bitmap source, int top) {
++        if (top <= 0) return source;
++        if (top >= source.getHeight()) {
++            source.recycle();
++            return null;
++        }
++        Bitmap cropped =
++                Bitmap.createBitmap(
++                        source.getWidth(), source.getHeight() - top, Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(cropped);
++        canvas.drawBitmap(source, 0, -top, null);
++        source.recycle();
++        return cropped;
++    }
++
++    private static @Nullable Bitmap stitch(List<Bitmap> parts) {
++        if (parts.isEmpty()) return null;
++        int width = parts.get(0).getWidth();
++        int height = 0;
++        for (Bitmap part : parts) {
++            width = Math.min(width, part.getWidth());
++            height += part.getHeight();
++        }
++        if (width < 1 || height < 1) {
++            recycleAll(parts);
++            return null;
++        }
++        float scale = fitScale(width, height);
++        int outW = Math.max(1, Math.round(width * scale));
++        int outH = Math.max(1, Math.round(height * scale));
++        Bitmap out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(out);
++        float y = 0f;
++        for (Bitmap part : parts) {
++            float destH = part.getHeight() * scale;
++            Rect src = new Rect(0, 0, Math.min(width, part.getWidth()), part.getHeight());
++            RectF dest = new RectF(0f, y, outW, y + destH);
++            canvas.drawBitmap(part, src, dest, null);
++            y += destH;
++            part.recycle();
++        }
++        return out;
++    }
++
++    private static void recycleAll(List<Bitmap> parts) {
++        for (Bitmap part : parts) {
++            if (!part.isRecycled()) part.recycle();
++        }
++    }
++
++    private static void pixelCopy(Window window, Rect rect, BitmapConsumer consumer) {
++        if (rect.width() < 1 || rect.height() < 1) {
++            consumer.accept(null);
++            return;
++        }
++        Bitmap bitmap;
++        try {
++            bitmap = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888);
++        } catch (OutOfMemoryError ex) {
++            consumer.accept(null);
++            return;
++        }
++        try {
++            PixelCopy.request(
++                    window,
++                    rect,
++                    bitmap,
++                    result -> {
++                        if (result == PixelCopy.SUCCESS) {
++                            consumer.accept(bitmap);
++                        } else {
++                            bitmap.recycle();
++                            consumer.accept(null);
++                        }
++                    },
++                    new Handler(Looper.getMainLooper()));
++        } catch (IllegalArgumentException ex) {
++            bitmap.recycle();
++            consumer.accept(null);
++        }
++    }
++
++    private interface BitmapConsumer {
++        void accept(@Nullable Bitmap bitmap);
++    }
++
++    private static final class Metrics {
++        int y;
++        int height;
++        int viewport;
++    }
++
++    private static Metrics parseMetrics(@Nullable String json) {
++        Metrics metrics = new Metrics();
++        if (json == null || json.isEmpty() || "null".equals(json)) return metrics;
++        try {
++            JSONObject obj = new JSONObject(json);
++            metrics.y = obj.optInt("y", 0);
++            metrics.height = obj.optInt("h", 0);
++            metrics.viewport = obj.optInt("v", 0);
++        } catch (JSONException ex) {
++            return metrics;
++        }
++        return metrics;
++    }
++
++    private static int parseInt(@Nullable String json, int fallback) {
++        if (json == null) return fallback;
++        String trimmed = json.trim();
++        if (trimmed.length() >= 2 && trimmed.charAt(0) == '"' && trimmed.endsWith("\"")) {
++            trimmed = trimmed.substring(1, trimmed.length() - 1);
++        }
++        try {
++            return Integer.parseInt(trimmed);
++        } catch (NumberFormatException ex) {
++            return fallback;
++        }
++    }
++
++    private static Rect viewRect(View view, Window window) {
++        int[] loc = new int[2];
++        view.getLocationInWindow(loc);
++        Rect rect = new Rect(loc[0], loc[1], loc[0] + view.getWidth(), loc[1] + view.getHeight());
++        View decor = window.getDecorView();
++        if (rect.left < 0) rect.left = 0;
++        if (rect.top < 0) rect.top = 0;
++        if (rect.right > decor.getWidth()) rect.right = decor.getWidth();
++        if (rect.bottom > decor.getHeight()) rect.bottom = decor.getHeight();
++        return rect;
++    }
++
++    private static void presentImage(
++            ChromeActivity activity, Bitmap bitmap, String title, String text, String note) {
++        endCapture();
++        if (activity.isFinishing() || activity.isDestroyed()) {
++            bitmap.recycle();
++            return;
++        }
++        Bitmap limited;
++        try {
++            limited = limitSize(softwareCopy(bitmap));
++        } catch (OutOfMemoryError ex) {
++            toast(activity, "The page is too large to capture");
++            return;
++        }
++        Bitmap shown = previewOf(limited);
++        String fileName = "pomelo-" + title.toLowerCase(Locale.ROOT).replace(' ', '-') + "-"
++                + System.currentTimeMillis()
++                + ".png";
++        new Thread(
++                        () -> {
++                            try {
++                                Uri uri = savePng(activity, limited, fileName);
++                                activity.runOnUiThread(
++                                        () -> {
++                                            if (shown != limited && !limited.isRecycled()) {
++                                                limited.recycle();
++                                            }
++                                            if (activity.isFinishing() || activity.isDestroyed()) {
++                                                return;
++                                            }
++                                            toast(activity, note);
++                                            showSaved(activity, shown, uri, title, text);
++                                        });
++                            } catch (IOException | OutOfMemoryError | SecurityException ex) {
++                                activity.runOnUiThread(
++                                        () -> toast(activity, "Couldn't save the image"));
++                            }
++                        },
++                        "pomelo-image")
++                .start();
++    }
++
++    private static void showSaved(
++            ChromeActivity activity, Bitmap shown, Uri uri, String title, String text) {
++        ImageView image = new ImageView(activity);
++        image.setImageBitmap(shown);
++        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
++        image.setAdjustViewBounds(true);
++        image.setLayoutParams(
++                new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, dp(activity, 320)));
++        new AlertDialog.Builder(activity)
++                .setTitle(title)
++                .setView(image)
++                .setPositiveButton("Share", (dialog, which) -> shareImage(activity, uri, text))
++                .setNegativeButton("Done", null)
++                .show();
++    }
++
++    private static void shareImage(ChromeActivity activity, Uri uri, String text) {
++        Intent send = new Intent(Intent.ACTION_SEND);
++        send.setType("image/png");
++        send.putExtra(Intent.EXTRA_STREAM, uri);
++        send.setClipData(ClipData.newUri(activity.getContentResolver(), "image", uri));
++        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
++        if (!text.isEmpty()) send.putExtra(Intent.EXTRA_TEXT, text);
++        try {
++            activity.startActivity(Intent.createChooser(send, "Share"));
++        } catch (RuntimeException ex) {
++            toast(activity, "Couldn't share the image");
++        }
++    }
++
++    private static Uri savePng(ChromeActivity activity, Bitmap bitmap, String displayName)
++            throws IOException {
++        ContentResolver resolver = activity.getContentResolver();
++        ContentValues values = new ContentValues();
++        values.put(MediaStore.Images.Media.DISPLAY_NAME, displayName);
++        values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
++        values.put(
++                MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Pomelo");
++        values.put(MediaStore.Images.Media.IS_PENDING, 1);
++        Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
++        if (uri == null) throw new IOException("insert");
++        try (OutputStream out = resolver.openOutputStream(uri)) {
++            if (out == null || !bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
++                resolver.delete(uri, null, null);
++                throw new IOException("write");
++            }
++        } catch (IOException ex) {
++            resolver.delete(uri, null, null);
++            throw ex;
++        }
++        values.clear();
++        values.put(MediaStore.Images.Media.IS_PENDING, 0);
++        resolver.update(uri, values, null, null);
++        return uri;
++    }
++
++    private static Bitmap softwareCopy(Bitmap source) {
++        Bitmap.Config config = source.getConfig();
++        if (config == Bitmap.Config.ARGB_8888 || config == Bitmap.Config.RGB_565) return source;
++        Bitmap copy = source.copy(Bitmap.Config.ARGB_8888, false);
++        if (copy == null) return source;
++        if (copy != source) source.recycle();
++        return copy;
++    }
++
++    private static Bitmap limitSize(Bitmap source) {
++        float scale = fitScale(source.getWidth(), source.getHeight());
++        if (scale >= 0.999f) return source;
++        int width = Math.max(1, Math.round(source.getWidth() * scale));
++        int height = Math.max(1, Math.round(source.getHeight() * scale));
++        Bitmap scaled = Bitmap.createScaledBitmap(source, width, height, true);
++        if (scaled != source) source.recycle();
++        return scaled;
++    }
++
++    private static Bitmap previewOf(Bitmap source) {
++        long bytes = (long) source.getWidth() * source.getHeight() * 4L;
++        long cap = 8L * 1024L * 1024L;
++        int maxDim = Math.max(source.getWidth(), source.getHeight());
++        float scale = 1f;
++        if (bytes > cap) scale = (float) Math.sqrt((double) cap / (double) bytes);
++        if (maxDim > 2048) scale = Math.min(scale, 2048f / maxDim);
++        if (scale >= 0.999f) return source;
++        int width = Math.max(1, Math.round(source.getWidth() * scale));
++        int height = Math.max(1, Math.round(source.getHeight() * scale));
++        return Bitmap.createScaledBitmap(source, width, height, true);
++    }
++
++    private static float fitScale(int width, int height) {
++        long bytes = (long) width * height * 4L;
++        int maxDim = Math.max(width, height);
++        float scale = 1f;
++        if (bytes > MAX_SAVED_BYTES) {
++            scale = (float) Math.sqrt((double) MAX_SAVED_BYTES / (double) bytes);
++        }
++        if (maxDim > MAX_SAVED_DIMENSION) {
++            scale = Math.min(scale, MAX_SAVED_DIMENSION / (float) maxDim);
++        }
++        return scale;
++    }
++
++    private static void showStyles(ChromeActivity activity) {
++        JSONArray styles = readStyles();
++        AlertDialog[] open = new AlertDialog[1];
++        LinearLayout root = new LinearLayout(activity);
++        root.setOrientation(LinearLayout.VERTICAL);
++        int pad = dp(activity, 16);
++        root.setPadding(pad, pad, pad, 0);
++        TextView hint = new TextView(activity);
++        hint.setText(
++                "Checked styles are injected. Leave the host empty to apply a style to every"
++                        + " site.");
++        root.addView(hint, matchWrap());
++        if (styles.length() == 0) {
++            TextView empty = new TextView(activity);
++            empty.setPadding(0, pad, 0, 0);
++            empty.setText("No styles yet.");
++            root.addView(empty, matchWrap());
++        }
++        for (int i = 0; i < styles.length(); i++) {
++            JSONObject style = styles.optJSONObject(i);
++            if (style == null) continue;
++            int index = i;
++            LinearLayout row = new LinearLayout(activity);
++            row.setOrientation(LinearLayout.HORIZONTAL);
++            row.setGravity(Gravity.CENTER_VERTICAL);
++            CheckBox box = new CheckBox(activity);
++            box.setChecked(style.optBoolean("enabled", true));
++            box.setText(styleLabel(style));
++            box.setSingleLine(true);
++            box.setOnCheckedChangeListener(
++                    (button, checked) -> {
++                        setStyleEnabled(index, checked);
++                        onPageFinished(activity.getActivityTab());
++                    });
++            row.addView(
++                    box,
++                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++            Button edit = new Button(activity);
++            edit.setText("Edit");
++            edit.setOnClickListener(
++                    view -> {
++                        if (open[0] != null) open[0].dismiss();
++                        editStyle(activity, index);
++                    });
++            row.addView(edit);
++            root.addView(row, matchWrap());
++        }
++        ScrollView scroll = new ScrollView(activity);
++        scroll.addView(root);
++        AlertDialog dialog =
++                new AlertDialog.Builder(activity)
++                        .setTitle("User styles")
++                        .setView(scroll)
++                        .setPositiveButton("Add", (whichDialog, which) -> editStyle(activity, -1))
++                        .setNegativeButton(android.R.string.cancel, null)
++                        .show();
++        open[0] = dialog;
++    }
++
++    private static String styleLabel(JSONObject style) {
++        String name = style.optString("name", "").trim();
++        if (name.isEmpty()) name = "Style";
++        String host = style.optString("host", "").trim();
++        if (host.isEmpty()) host = "all sites";
++        return name + " — " + host;
++    }
++
++    private static void editStyle(ChromeActivity activity, int index) {
++        JSONArray styles = readStyles();
++        JSONObject existing = index >= 0 ? styles.optJSONObject(index) : null;
++        EditText name = new EditText(activity);
++        name.setSingleLine(true);
++        name.setHint("Name");
++        EditText host = new EditText(activity);
++        host.setSingleLine(true);
++        host.setHint("Host, empty for every site");
++        EditText css = new EditText(activity);
++        css.setHint("CSS");
++        css.setMinLines(8);
++        css.setGravity(Gravity.TOP | Gravity.START);
++        css.setInputType(
++                InputType.TYPE_CLASS_TEXT
++                        | InputType.TYPE_TEXT_FLAG_MULTI_LINE
++                        | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
++        CheckBox enabled = new CheckBox(activity);
++        enabled.setText("Enabled");
++        if (existing != null) {
++            name.setText(existing.optString("name", ""));
++            host.setText(existing.optString("host", ""));
++            css.setText(existing.optString("css", ""));
++            enabled.setChecked(existing.optBoolean("enabled", true));
++        } else {
++            enabled.setChecked(true);
++        }
++        Button useSite = new Button(activity);
++        useSite.setText("Use this site");
++        useSite.setOnClickListener(
++                view -> {
++                    Tab tab = activity.getActivityTab();
++                    host.setText(tab == null ? "" : tab.getUrl().getHost());
++                });
++        LinearLayout form = new LinearLayout(activity);
++        form.setOrientation(LinearLayout.VERTICAL);
++        int pad = dp(activity, 16);
++        form.setPadding(pad, pad, pad, 0);
++        form.addView(name, matchWrap());
++        form.addView(host, matchWrap());
++        form.addView(useSite, matchWrap());
++        form.addView(enabled, matchWrap());
++        form.addView(css, matchWrap());
++        ScrollView scroll = new ScrollView(activity);
++        scroll.addView(form);
++        AlertDialog.Builder builder =
++                new AlertDialog.Builder(activity)
++                        .setTitle(existing == null ? "New style" : "Edit style")
++                        .setView(scroll)
++                        .setPositiveButton(
++                                "Save",
++                                (dialog, which) ->
++                                        saveStyle(
++                                                activity,
++                                                index,
++                                                name.getText().toString(),
++                                                host.getText().toString(),
++                                                css.getText().toString(),
++                                                enabled.isChecked()))
++                        .setNegativeButton(android.R.string.cancel, null);
++        if (existing != null) {
++            builder.setNeutralButton(
++                    "Delete",
++                    (dialog, which) -> {
++                        JSONArray current = readStyles();
++                        if (index >= 0 && index < current.length()) {
++                            current.remove(index);
++                            writeStyles(current);
++                            onPageFinished(activity.getActivityTab());
++                        }
++                    });
++        }
++        builder.show();
++    }
++
++    private static void saveStyle(
++            ChromeActivity activity,
++            int index,
++            String name,
++            String host,
++            String css,
++            boolean enabled) {
++        if (css.length() > MAX_CSS_CHARS) {
++            toast(activity, "That CSS is too long");
++            return;
++        }
++        String trimmedName = name.trim();
++        if (trimmedName.length() > 80) trimmedName = trimmedName.substring(0, 80);
++        String normalizedHost = normalizeHost(host);
++        if (trimmedName.isEmpty()) {
++            trimmedName = normalizedHost.isEmpty() ? "Style" : normalizedHost;
++        }
++        JSONArray styles = readStyles();
++        try {
++            JSONObject style = new JSONObject();
++            style.put("name", trimmedName);
++            style.put("host", normalizedHost);
++            style.put("css", css);
++            style.put("enabled", enabled);
++            if (index >= 0 && index < styles.length()) {
++                styles.put(index, style);
++            } else {
++                styles.put(style);
++            }
++            writeStyles(styles);
++            onPageFinished(activity.getActivityTab());
++        } catch (JSONException ex) {
++            toast(activity, "Couldn't save that style");
++        }
++    }
++
++    private static void setStyleEnabled(int index, boolean enabled) {
++        JSONArray styles = readStyles();
++        JSONObject style = styles.optJSONObject(index);
++        if (style == null) return;
++        try {
++            style.put("enabled", enabled);
++            styles.put(index, style);
++            writeStyles(styles);
++        } catch (JSONException ex) {
++            // The checkbox stays as the user left it; the next open reads storage.
++        }
++    }
++
++    private static String normalizeHost(String raw) {
++        String host = raw.trim().toLowerCase(Locale.ROOT);
++        if (host.startsWith("https://")) {
++            host = host.substring("https://".length());
++        } else if (host.startsWith("http://")) {
++            host = host.substring("http://".length());
++        }
++        int slash = host.indexOf('/');
++        if (slash >= 0) host = host.substring(0, slash);
++        int colon = host.indexOf(':');
++        if (colon >= 0) host = host.substring(0, colon);
++        if (host.length() > 253) host = host.substring(0, 253);
++        return host;
++    }
++
++    private static String cssForHost(String pageHost) {
++        String host = pageHost.toLowerCase(Locale.ROOT);
++        JSONArray styles = readStyles();
++        StringBuilder builder = new StringBuilder();
++        for (int i = 0; i < styles.length(); i++) {
++            JSONObject style = styles.optJSONObject(i);
++            if (style == null || !style.optBoolean("enabled", true)) continue;
++            String css = style.optString("css", "");
++            if (css.isEmpty()) continue;
++            String ruleHost = style.optString("host", "").trim().toLowerCase(Locale.ROOT);
++            if (!ruleHost.isEmpty() && !ruleHost.equals(host)) continue;
++            if (builder.length() > 0) builder.append('\n');
++            builder.append(css);
++        }
++        return builder.toString();
++    }
++
++    private static JSONArray readStyles() {
++        String raw = prefs().getString(KEY_STYLES, "[]");
++        if (raw == null || raw.isEmpty()) raw = "[]";
++        try {
++            return new JSONArray(raw);
++        } catch (JSONException ex) {
++            return new JSONArray();
++        }
++    }
++
++    private static void writeStyles(JSONArray styles) {
++        prefs().edit().putString(KEY_STYLES, styles.toString()).apply();
++    }
++
++    private static LinearLayout.LayoutParams matchWrap() {
++        return new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++    }
++
++    private static int dp(ChromeActivity activity, int value) {
++        return Math.round(value * activity.getResources().getDisplayMetrics().density);
++    }
++
++    private static void toast(ChromeActivity activity, String message) {
++        Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+index 9ba8054..47297d4 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
+@@ -95,6 +95,7 @@ public class PomeloTools {
+         if (PomeloDesk.handleMenuAction(activity, id)) return true;
+         if (PomeloMore.handleMenuAction(activity, id)) return true;
+         if (PomeloFive.handleMenuAction(activity, id)) return true;
++        if (PomeloPage.handleMenuAction(activity, id)) return true;
+         if (id == R.id.pomelo_float_video) {
+             floatVideo(activity);
+             return true;
+@@ -137,6 +138,7 @@ public class PomeloTools {
+         if (webContents == null) return;
+         PomeloMore.applyCustomUserAgent(tab);
+         PomeloFive.onPageFinished(tab);
++        PomeloPage.onPageFinished(tab);
+         String code = enabledUserscriptSource();
+         if (code.isEmpty()) return;
+         runOnPage(webContents, code, null);
+@@ -370,6 +372,10 @@ public class PomeloTools {
+                     R.id.pomelo_ad_block,
+                     R.id.pomelo_volume_scroll,
+                     R.id.pomelo_userscripts,
++                    R.id.pomelo_userstyles,
++                    R.id.pomelo_capture_page,
++                    R.id.pomelo_page_qr,
++                    R.id.pomelo_https_only,
+                     R.id.new_tab_menu_id,
+                     R.id.new_incognito_tab_menu_id,
+                     R.id.all_bookmarks_menu_id,
+@@ -392,6 +398,10 @@ public class PomeloTools {
+                     adBlockTitle(),
+                     volumeTitle(),
+                     "Userscripts",
++                    "User styles",
++                    "Capture page",
++                    "Page QR code",
++                    "HTTPS only",
+                     "New tab",
+                     "New Incognito tab",
+                     "Bookmarks",
+@@ -474,7 +484,11 @@ public class PomeloTools {
+     static void runOnPage(
+             WebContents webContents, String script, @Nullable JavaScriptCallback callback) {
+         RenderFrameHost frame = webContents.getMainFrame();
+-        if (frame == null || !frame.isRenderFrameLive()) return;
++        if (frame == null || !frame.isRenderFrameLive()) {
++            // Callers that wait on the callback still get a JSON null instead of hanging.
++            if (callback != null) callback.handleJavaScriptResult("null");
++            return;
++        }
+         frame.executeJavaScriptInIsolatedWorld(script, ISOLATED_WORLD_MAIN, callback);
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+index f22f41c..bd474b3 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
+@@ -17,10 +17,12 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
+ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
+ import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.pomelo.PomeloPage;
+ import org.chromium.chrome.browser.pomelo.PomeloTools;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+ import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tabmodel.TabModel;
+ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+ import org.chromium.chrome.browser.task_manager.TaskManager;
+ import org.chromium.chrome.browser.ui.appmenu.AppMenuItemProperties;
+@@ -321,10 +323,25 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
+         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
+         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
++        items.add(pomeloItem(R.id.pomelo_userstyles, R.string.menu_pomelo_userstyles));
++        items.add(pomeloItem(R.id.pomelo_capture_page, R.string.menu_pomelo_capture_page));
++        items.add(pomeloItem(R.id.pomelo_page_qr, R.string.menu_pomelo_page_qr));
++        ListItem https = pomeloItem(R.id.pomelo_https_only, R.string.menu_pomelo_https_only);
++        PomeloPage.retitleHttps(https, currentProfile());
++        items.add(https);
+         items.add(pomeloItem(R.id.pomelo_customize_menu, R.string.menu_pomelo_customize_menu));
+         return items;
+     }
+ 
++    private @Nullable Profile currentProfile() {
++        TabModel model = mTabModelSelector.getCurrentModel();
++        int index = model.index();
++        if (index < 0 || index >= model.getCount()) return null;
++        Tab tab = model.getTabAt(index);
++        if (tab == null) return null;
++        return tab.getProfile();
++    }
++
+     private ListItem pomeloItem(int id, int titleId) {
+         return PomeloTools.standardItem(mContext, mAppMenuItemTheme, id, titleId, mIsMenuIconAtStart);
+     }
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 704304b..9aba62b 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -4584,6 +4584,18 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
+         Edge swipe
+       </message>
++      <message name="IDS_MENU_POMELO_USERSTYLES" desc="Menu item that edits CSS injected into pages. [CHAR_LIMIT=27]">
++        User styles
++      </message>
++      <message name="IDS_MENU_POMELO_CAPTURE_PAGE" desc="Menu item that saves the current page as an image. [CHAR_LIMIT=27]">
++        Capture page
++      </message>
++      <message name="IDS_MENU_POMELO_PAGE_QR" desc="Menu item that shows a QR code for this page. [CHAR_LIMIT=27]">
++        Page QR code
++      </message>
++      <message name="IDS_MENU_POMELO_HTTPS_ONLY" desc="Menu item that upgrades HTTP pages to HTTPS. [CHAR_LIMIT=27]">
++        HTTPS only
++      </message>
+       <message name="IDS_MENU_SETTINGS" desc="Menu item for opening browser settings. [CHAR_LIMIT=27]">
+         Settings
+       </message>

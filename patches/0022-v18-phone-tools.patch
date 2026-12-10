@@ -1,30 +1,3 @@
-Pomelo v18 on top of the v9 series.
-
-Copy link copies the current page URL and confirms with a short message.
-Translate selection sends the selected text, or the page title when nothing
-is selected, to ACTION_TRANSLATE or a process-text translate activity, and
-opens a translate page when no handler exists.
-
-Night mode is Off, Always, or Scheduled. Always keeps the existing dark
-theme, which is what turns website darkening on. Scheduled turns that night
-mode on between a start hour and an end hour and off otherwise. The choice
-is saved. The theme screen keeps its Dark radio; choosing a theme that is
-not the one this schedule is enforcing drops the override.
-
-No fake sync identity.
-
-diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
-index 3ad62b7..78a766b 100644
---- a/chrome/android/chrome_java_sources.gni
-+++ b/chrome/android/chrome_java_sources.gni
-@@ -1017,6 +1017,7 @@ chrome_java_sources = [
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
-+  "java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java",
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
-   "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
-   "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
 diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
 index 7d31a5f..b44fbf2 100644
 --- a/chrome/android/java/AndroidManifest.xml
@@ -48,7 +21,7 @@ index 7d31a5f..b44fbf2 100644
           Java heap limit (32Mb on Nexus S, 48Mb on Xoom). -->
        <application android:name="{% block application_name %}org.chromium.chrome.browser.base.SplitChromeApplication{% endblock %}"
 diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
-index 26ba319..c280ae1 100644
+index a023d52..9fda581 100644
 --- a/chrome/android/java/res/values/ids.xml
 +++ b/chrome/android/java/res/values/ids.xml
 @@ -52,6 +52,7 @@ found in the LICENSE file.
@@ -57,26 +30,26 @@ index 26ba319..c280ae1 100644
      <item type="id" name="pomelo_ad_block" />
 +    <item type="id" name="pomelo_copy_link" />
      <item type="id" name="pomelo_customize_menu" />
+     <item type="id" name="pomelo_data_saver" />
      <item type="id" name="pomelo_desktop_site" />
-     <item type="id" name="pomelo_devtools_pane" />
-@@ -65,6 +66,7 @@ found in the LICENSE file.
+@@ -67,6 +68,7 @@ found in the LICENSE file.
      <item type="id" name="pomelo_media" />
      <item type="id" name="pomelo_navigate_back" />
      <item type="id" name="pomelo_navigate_forward" />
 +    <item type="id" name="pomelo_night_mode" />
      <item type="id" name="pomelo_notes" />
+     <item type="id" name="pomelo_read_aloud" />
      <item type="id" name="pomelo_reader" />
-     <item type="id" name="pomelo_reader_look" />
-@@ -75,6 +77,7 @@ found in the LICENSE file.
+@@ -81,6 +83,7 @@ found in the LICENSE file.
      <item type="id" name="pomelo_sync_server" />
      <item type="id" name="pomelo_tab_group" />
      <item type="id" name="pomelo_translate" />
 +    <item type="id" name="pomelo_translate_selection" />
      <item type="id" name="pomelo_user_agent" />
      <item type="id" name="pomelo_userscripts" />
-     <item type="id" name="pomelo_volume_scroll" />
+     <item type="id" name="pomelo_capture_page" />
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
-index eef93f5..3a7403e 100644
+index b866b32..2b3b0e0 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
 @@ -168,6 +168,7 @@ import org.chromium.chrome.browser.modaldialog.TabModalLifetimeHandler;
@@ -87,7 +60,7 @@ index eef93f5..3a7403e 100644
  import org.chromium.chrome.browser.night_mode.SystemNightModeMonitor;
  import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
  import org.chromium.chrome.browser.night_mode.WebContentsDarkModeMessageController;
-@@ -1862,6 +1863,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+@@ -1863,6 +1864,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
      public void onResume() {
          incrementCounter(ChromePreferenceKeys.UMA_ON_RESUME_COUNTER);
          super.onResume();
@@ -96,57 +69,65 @@ index eef93f5..3a7403e 100644
  
      @Override
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
-new file mode 100644
-index 0000000..e8c9856
---- /dev/null
+index 39c26e3..d596106 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
-@@ -0,0 +1,197 @@
-+// Copyright 2026 The Chromium Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+package org.chromium.chrome.browser.pomelo;
-+
-+import android.content.ActivityNotFoundException;
+@@ -2,9 +2,14 @@ package org.chromium.chrome.browser.pomelo;
+ 
+ import android.app.DownloadManager;
+ import android.content.ActivityNotFoundException;
 +import android.content.ClipData;
 +import android.content.ClipboardManager;
 +import android.content.ComponentName;
-+import android.content.Context;
-+import android.content.Intent;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.SharedPreferences;
 +import android.content.pm.PackageManager;
 +import android.content.pm.ResolveInfo;
-+import android.net.Uri;
-+import android.widget.Toast;
-+
-+import org.chromium.build.annotations.NullMarked;
-+import org.chromium.build.annotations.Nullable;
-+import org.chromium.chrome.R;
-+import org.chromium.chrome.browser.app.ChromeActivity;
+ import android.database.Cursor;
+ import android.net.Uri;
+ import android.speech.tts.TextToSpeech;
+@@ -30,6 +35,7 @@ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.app.ChromeActivity;
+ import org.chromium.chrome.browser.content.ContentUtils;
+ import org.chromium.chrome.browser.dom_distiller.DomDistillerServiceFactory;
 +import org.chromium.chrome.browser.night_mode.PomeloNightSchedule;
-+import org.chromium.chrome.browser.tab.Tab;
-+import org.chromium.content_public.browser.LoadUrlParams;
-+import org.chromium.content_public.browser.RenderFrameHost;
-+import org.chromium.content_public.browser.WebContents;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
+ import org.chromium.chrome.browser.tab.Tab;
+@@ -43,6 +49,7 @@ import org.chromium.content_public.browser.RenderFrameHost;
+ import org.chromium.content_public.browser.WebContents;
+ import org.chromium.dom_distiller.mojom.FontFamily;
+ import org.chromium.dom_distiller.mojom.Theme;
 +import org.chromium.ui.base.PageTransition;
-+import org.chromium.url.GURL;
-+import org.json.JSONArray;
-+import org.json.JSONException;
-+
-+import java.util.List;
-+import java.util.Locale;
-+
-+/** Copy link, translate the selection, and the night-mode schedule. */
-+@NullMarked
-+public class PomeloPhone {
+ import org.chromium.url.GURL;
+ import org.json.JSONArray;
+ import org.json.JSONException;
+@@ -72,6 +79,8 @@ import java.util.Map;
+  * article when the current page is already distilled, and otherwise keep a text extract styled
+  * with the reader theme, font, and width. Hardware shortcuts run only for a physical alphabetic
+  * keyboard.
++ *
++ * Copy link, translate the selection, and the night-mode schedule.
+  */
+ @NullMarked
+ public class PomeloPhone {
+@@ -83,6 +92,11 @@ public class PomeloPhone {
+     private static final String OFFLINE_DIR = "pomelo-offline";
+     private static final int MAX_SAVED_PAGES = 40;
+     private static final int MAX_ARTICLE_CHARS = 280000;
 +    private static final String ACTION_TRANSLATE = "android.intent.action.TRANSLATE";
 +    private static final String SELECTION_JS =
 +            "(function(){var s='';try{s=String(window.getSelection());}"
 +                    + "catch(e){s='';}return s;})()";
 +    private static final int URL_TEXT_LIMIT = 1500;
-+
-+    private PomeloPhone() {}
-+
-+    public static boolean handleMenuAction(ChromeActivity activity, int id) {
+     private static volatile int sSession;
+     private static volatile boolean sSpeaking;
+     private static int sLeft;
+@@ -145,6 +159,18 @@ public class PomeloPhone {
+             showSavedPages(activity);
+             return true;
+         }
 +        if (id == R.id.pomelo_copy_link) {
 +            copyLink(activity);
 +            return true;
@@ -159,9 +140,13 @@ index 0000000..e8c9856
 +            PomeloNightSchedule.show(activity, null);
 +            return true;
 +        }
-+        return false;
-+    }
-+
+         return false;
+     }
+ 
+@@ -1241,6 +1267,138 @@ public class PomeloPhone {
+                 .replace("\"", "&quot;");
+     }
+ 
 +    private static void copyLink(ChromeActivity activity) {
 +        Tab tab = activity.getActivityTab();
 +        GURL url = tab == null ? null : tab.getUrl();
@@ -294,12 +279,11 @@ index 0000000..e8c9856
 +        }
 +    }
 +
-+    private static void toast(Context context, String message) {
-+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
-+    }
-+}
+     private static final class DownloadRow {
+         final long id;
+         final String title;
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-index 9ba8054..78bab73 100644
+index 1d54038..514e338 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
 @@ -26,6 +26,7 @@ import org.chromium.chrome.browser.app.ChromeActivity;
@@ -310,30 +294,22 @@ index 9ba8054..78bab73 100644
  import org.chromium.chrome.browser.tab.Tab;
  import org.chromium.chrome.browser.ui.appmenu.AppMenuItemProperties;
  import org.chromium.chrome.browser.ui.appmenu.AppMenuItemWithSubmenuProperties;
-@@ -70,6 +71,7 @@ public class PomeloTools {
- 
+@@ -71,6 +72,7 @@ public class PomeloTools {
      public static void syncNativeFromPrefs() {
          ContentUtils.setPomeloAdBlockEnabled(prefs().getBoolean(KEY_ADBLOCK, true));
+         PomeloPhone.syncNativeFromPrefs();
 +        PomeloNightSchedule.applySaved();
      }
  
      public static boolean handleVolumeKey(ChromeActivity activity, KeyEvent event) {
-@@ -95,6 +97,7 @@ public class PomeloTools {
-         if (PomeloDesk.handleMenuAction(activity, id)) return true;
-         if (PomeloMore.handleMenuAction(activity, id)) return true;
-         if (PomeloFive.handleMenuAction(activity, id)) return true;
-+        if (PomeloPhone.handleMenuAction(activity, id)) return true;
-         if (id == R.id.pomelo_float_video) {
-             floatVideo(activity);
-             return true;
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-index f22f41c..a514872 100644
+index a884e2c..afa1603 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-@@ -321,6 +321,12 @@ public class MoreToolsItemBuilder {
-         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
-         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
-         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
+@@ -340,6 +340,12 @@ public class MoreToolsItemBuilder {
+         items.add(pomeloItem(R.id.pomelo_search_engines, R.string.menu_pomelo_search_engines));
+         items.add(pomeloItem(R.id.pomelo_save_offline, R.string.menu_pomelo_save_offline));
+         items.add(pomeloItem(R.id.pomelo_saved_pages, R.string.menu_pomelo_saved_pages));
 +        items.add(pomeloItem(R.id.pomelo_copy_link, R.string.menu_pomelo_copy_link));
 +        items.add(
 +                pomeloItem(
@@ -699,12 +675,12 @@ index bce64b4..3ad4cb1 100644
  
      @Override
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 704304b..a22182e 100644
+index 88fdfa2..71502b4 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
-       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
-         Edge swipe
+@@ -4614,6 +4614,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_SAVED_PAGES" desc="Menu item that lists pages saved for offline reading. [CHAR_LIMIT=27]">
+         Saved pages
        </message>
 +      <message name="IDS_MENU_POMELO_COPY_LINK" desc="Menu item that copies the current page address. [CHAR_LIMIT=27]">
 +        Copy link
