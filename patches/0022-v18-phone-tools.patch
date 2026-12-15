@@ -72,7 +72,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPh
 index 39c26e3..d596106 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
-@@ -2,9 +2,14 @@ package org.chromium.chrome.browser.pomelo;
+@@ -6,9 +6,14 @@ package org.chromium.chrome.browser.pomelo;
  
  import android.app.DownloadManager;
  import android.content.ActivityNotFoundException;
@@ -87,7 +87,7 @@ index 39c26e3..d596106 100644
  import android.database.Cursor;
  import android.net.Uri;
  import android.speech.tts.TextToSpeech;
-@@ -30,6 +35,7 @@ import org.chromium.chrome.R;
+@@ -34,6 +39,7 @@ import org.chromium.chrome.R;
  import org.chromium.chrome.browser.app.ChromeActivity;
  import org.chromium.chrome.browser.content.ContentUtils;
  import org.chromium.chrome.browser.dom_distiller.DomDistillerServiceFactory;
@@ -95,7 +95,7 @@ index 39c26e3..d596106 100644
  import org.chromium.chrome.browser.profiles.Profile;
  import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
  import org.chromium.chrome.browser.tab.Tab;
-@@ -43,6 +49,7 @@ import org.chromium.content_public.browser.RenderFrameHost;
+@@ -47,6 +53,7 @@ import org.chromium.content_public.browser.RenderFrameHost;
  import org.chromium.content_public.browser.WebContents;
  import org.chromium.dom_distiller.mojom.FontFamily;
  import org.chromium.dom_distiller.mojom.Theme;
@@ -103,7 +103,7 @@ index 39c26e3..d596106 100644
  import org.chromium.url.GURL;
  import org.json.JSONArray;
  import org.json.JSONException;
-@@ -72,6 +79,8 @@ import java.util.Map;
+@@ -76,6 +83,8 @@ import java.util.Map;
   * article when the current page is already distilled, and otherwise keep a text extract styled
   * with the reader theme, font, and width. Hardware shortcuts run only for a physical alphabetic
   * keyboard.
@@ -112,7 +112,7 @@ index 39c26e3..d596106 100644
   */
  @NullMarked
  public class PomeloPhone {
-@@ -83,6 +92,11 @@ public class PomeloPhone {
+@@ -87,6 +96,11 @@ public class PomeloPhone {
      private static final String OFFLINE_DIR = "pomelo-offline";
      private static final int MAX_SAVED_PAGES = 40;
      private static final int MAX_ARTICLE_CHARS = 280000;
@@ -124,7 +124,7 @@ index 39c26e3..d596106 100644
      private static volatile int sSession;
      private static volatile boolean sSpeaking;
      private static int sLeft;
-@@ -145,6 +159,18 @@ public class PomeloPhone {
+@@ -149,6 +163,18 @@ public class PomeloPhone {
              showSavedPages(activity);
              return true;
          }
@@ -143,7 +143,7 @@ index 39c26e3..d596106 100644
          return false;
      }
  
-@@ -1241,6 +1267,138 @@ public class PomeloPhone {
+@@ -1245,6 +1271,138 @@ public class PomeloPhone {
                  .replace("\"", "&quot;");
      }
  
