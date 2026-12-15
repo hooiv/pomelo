@@ -18,6 +18,8 @@ While it is off, query strings are not modified.
 Dedicated-worker and service-worker canvas reads are not wrapped. No fake
 sync identity.
 
+The WebSettings setter forwards to the generated Settings method.
+
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
 index 3ad62b7..a7cccb6 100644
 --- a/chrome/android/chrome_java_sources.gni
@@ -509,6 +511,47 @@ index 505832d..18220d5 100644
 +  // readback fingerprints. Default false so pages are unchanged.
 +  bool pomelo_reduce_fingerprinting = false;
  };
+diff --git a/third_party/blink/public/web/web_settings.h b/third_party/blink/public/web/web_settings.h
+index afe27dc..496d701 100644
+--- a/third_party/blink/public/web/web_settings.h
++++ b/third_party/blink/public/web/web_settings.h
+@@ -183,6 +183,9 @@ class WebSettings {
+   virtual void SetPasswordEchoEnabledPhysical(bool) = 0;
+   virtual void SetPasswordEchoEnabledTouch(bool) = 0;
+   virtual void SetPluginsEnabled(bool) = 0;
++  // Pomelo. Forwards to Settings. Stays false until the user turns
++  // fingerprint protection on.
++  virtual void SetPomeloReduceFingerprinting(bool) = 0;
+   virtual void SetPresentationReceiver(bool) = 0;
+   virtual void SetAvailablePointerTypes(int) = 0;
+   virtual void SetPrimaryPointerType(blink::mojom::PointerType) = 0;
+diff --git a/third_party/blink/renderer/core/exported/web_settings_impl.h b/third_party/blink/renderer/core/exported/web_settings_impl.h
+index 3d88391..845a73d 100644
+--- a/third_party/blink/renderer/core/exported/web_settings_impl.h
++++ b/third_party/blink/renderer/core/exported/web_settings_impl.h
+@@ -138,6 +138,7 @@ class CORE_EXPORT WebSettingsImpl final : public WebSettings {
+   void SetPasswordEchoEnabledPhysical(bool) override;
+   void SetPasswordEchoEnabledTouch(bool) override;
+   void SetPluginsEnabled(bool) override;
++  void SetPomeloReduceFingerprinting(bool) override;
+   void SetAvailablePointerTypes(int) override;
+   void SetPrimaryPointerType(mojom::blink::PointerType) override;
+   void SetAvailableHoverTypes(int) override;
+diff --git a/third_party/blink/renderer/core/exported/web_settings_impl.cc b/third_party/blink/renderer/core/exported/web_settings_impl.cc
+index 573e439..016db7b 100644
+--- a/third_party/blink/renderer/core/exported/web_settings_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_settings_impl.cc
+@@ -264,6 +264,10 @@ void WebSettingsImpl::SetPluginsEnabled(bool enabled) {
+   settings_->SetPluginsEnabled(enabled);
+ }
+ 
++void WebSettingsImpl::SetPomeloReduceFingerprinting(bool enabled) {
++  settings_->SetPomeloReduceFingerprinting(enabled);
++}
++
+ void WebSettingsImpl::SetAvailablePointerTypes(int pointers) {
+   dev_tools_emulator_->SetAvailablePointerTypes(pointers);
+ }
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
 index 5aca41e..2c3367a 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
