@@ -42,7 +42,8 @@ patches/0015-v11-phone-tools.patch
 patches/0016-v12-phone-tools.patch
 patches/0020-v16-phone-tools.patch
 patches/0022-v18-phone-tools.patch
-patches/0023-v19-phone-tools.patch'
+patches/0023-v19-phone-tools.patch
+patches/0019-v15-phone-tools.patch'
 [[ $series_body == "$expected" ]]
 for patch in $series_body; do
   [[ -f $REPO_ROOT/$patch ]] || die "missing $patch"
@@ -109,9 +110,9 @@ if CHROMIUM_ROOT=$tmp/cr CHECKPOINT_DIR=$tmp/ckpt "$script_dir/checkpoint.sh" re
 fi
 
 # Version resolver.
-[[ $(read_pomelo_revision) == 19 ]]
+[[ $(read_pomelo_revision) == 22 ]]
 main_tag=$(GITHUB_REF=refs/heads/main GITHUB_SHA=abcdef1234567890 release_tag 158.0.8127.43)
-[[ $main_tag == v158.0.8127.43-v19 ]]
+[[ $main_tag == v158.0.8127.43-v22 ]]
 branch_tag=$(GITHUB_REF=refs/heads/cursor/v1-phone-features-beb5 GITHUB_SHA=130f13fa326cdf84 release_tag 158.0.8127.43)
 [[ $branch_tag == v158.0.8127.43-cursor-v1-phone-features-beb5-130f13f ]]
 if GITHUB_REF=refs/heads/main release_is_prerelease; then
