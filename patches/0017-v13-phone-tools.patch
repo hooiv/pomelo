@@ -1,11 +1,10 @@
-Pomelo v13 on top of the v9 series.
+Pomelo v13 on top of the v19 series.
 
 Original scriptlets added: abort-on-stack-trace, set-attr, replace-node-text,
 json-prune-fetch-response, json-prune-xhr-response, no-eval-if,
 setTimeout-defuser, adjust-setTimeout, no-webrtc, prevent-refresh,
 alert-buster, overlay-buster, prevent-canvas, disable-newtab-links, and
-spoof-css. The page script now closes the scriptlet callback, so those calls
-parse.
+spoof-css. The page script closes the scriptlet callback so those calls parse.
 
 CSS selectors that contain braces or angle brackets are hex-escaped into the
 stylesheet. Procedural selectors with those characters are encoded the same way
@@ -15,7 +14,7 @@ images, location, camera, and microphone content settings from the tab
 profile. No fake sync identity.
 
 diff --git aa/chrome/android/java/res/values/ids.xml bb/chrome/android/java/res/values/ids.xml
-index 26ba319..383e255 100644
+index 8a4dc3f..f39e391 100644
 --- aa/chrome/android/java/res/values/ids.xml
 +++ bb/chrome/android/java/res/values/ids.xml
 @@ -52,6 +52,7 @@ found in the LICENSE file.
@@ -23,17 +22,17 @@ index 26ba319..383e255 100644
      <item type="id" name="open_tab_strip_context_menu" />
      <item type="id" name="pomelo_ad_block" />
 +    <item type="id" name="pomelo_block_autoplay" />
+     <item type="id" name="pomelo_copy_link" />
      <item type="id" name="pomelo_customize_menu" />
-     <item type="id" name="pomelo_desktop_site" />
-     <item type="id" name="pomelo_devtools_pane" />
-@@ -70,6 +71,7 @@ found in the LICENSE file.
-     <item type="id" name="pomelo_reader_look" />
-     <item type="id" name="pomelo_save_pdf" />
+     <item type="id" name="pomelo_data_saver" />
+@@ -81,6 +82,7 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_saved_pages" />
+     <item type="id" name="pomelo_search_engines" />
      <item type="id" name="pomelo_sessions" />
 +    <item type="id" name="pomelo_site_controls" />
      <item type="id" name="pomelo_split_root" />
+     <item type="id" name="pomelo_split_view" />
      <item type="id" name="pomelo_sync_now" />
-     <item type="id" name="pomelo_sync_server" />
 diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java bb/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
 index 80b1232..cf07557 100644
 --- aa/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java
@@ -220,7 +219,7 @@ index 80b1232..cf07557 100644
          Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
      }
 diff --git aa/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java bb/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-index f22f41c..1c0f641 100644
+index d7ea1e3..2ecfde8 100644
 --- aa/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 +++ bb/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 @@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
@@ -228,13 +227,13 @@ index f22f41c..1c0f641 100644
  import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
  import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 +import org.chromium.chrome.browser.pomelo.PomeloFive;
- import org.chromium.chrome.browser.pomelo.PomeloTools;
- import org.chromium.chrome.browser.profiles.Profile;
- import org.chromium.chrome.browser.readaloud.ReadAloudController;
-@@ -321,6 +322,11 @@ public class MoreToolsItemBuilder {
-         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
-         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
-         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
+ import org.chromium.chrome.browser.pomelo.PomeloNineteen;
+ import org.chromium.chrome.browser.pomelo.PomeloPage;
+ import org.chromium.chrome.browser.pomelo.PomeloTabs;
+@@ -360,6 +361,11 @@ public class MoreToolsItemBuilder {
+                 pomeloItem(R.id.pomelo_remember_zoom, R.string.menu_pomelo_remember_zoom);
+         PomeloTools.retitle(remember, PomeloNineteen.rememberTitle());
+         items.add(remember);
 +        ListItem autoplay =
 +                pomeloItem(R.id.pomelo_block_autoplay, R.string.menu_pomelo_block_autoplay);
 +        PomeloTools.retitle(autoplay, PomeloFive.autoplayTitle());
@@ -244,7 +243,7 @@ index f22f41c..1c0f641 100644
          return items;
      }
 diff --git aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
-index 868717b..a0bc018 100644
+index 95b30cb..e08f28f 100644
 --- aa/chrome/browser/android/pomelo/pomelo_request_throttle.cc
 +++ bb/chrome/browser/android/pomelo/pomelo_request_throttle.cc
 @@ -127,15 +127,29 @@ bool SelectorIsSafe(std::string_view selector, CosmeticKind kind) {
@@ -303,12 +302,12 @@ index 868717b..a0bc018 100644
      } else {
        out.append(rule.selector);
 diff --git aa/chrome/browser/ui/android/strings/android_chrome_strings.grd bb/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 704304b..b2b2132 100644
+index b2b260f..6309f21 100644
 --- aa/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ bb/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4584,6 +4584,12 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
-       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
-         Edge swipe
+@@ -4638,6 +4638,12 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_REMEMBER_ZOOM" desc="Menu item for remembering the zoom level of each site. [CHAR_LIMIT=27]">
+         Remember zoom
        </message>
 +      <message name="IDS_MENU_POMELO_BLOCK_AUTOPLAY" desc="Menu item that blocks media from playing until a tap. [CHAR_LIMIT=27]">
 +        Block autoplay
