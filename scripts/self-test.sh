@@ -42,7 +42,8 @@ patches/0015-v11-phone-tools.patch
 patches/0016-v12-phone-tools.patch
 patches/0020-v16-phone-tools.patch
 patches/0022-v18-phone-tools.patch
-patches/0023-v19-phone-tools.patch'
+patches/0023-v19-phone-tools.patch
+patches/0017-v13-phone-tools.patch'
 [[ $series_body == "$expected" ]]
 for patch in $series_body; do
   [[ -f $REPO_ROOT/$patch ]] || die "missing $patch"
