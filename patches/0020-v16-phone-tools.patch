@@ -1,20 +1,20 @@
 diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
-index c60c7f3..a023d52 100644
+index 6041b55..a3805ff 100644
 --- a/chrome/android/java/res/values/ids.xml
 +++ b/chrome/android/java/res/values/ids.xml
-@@ -71,7 +71,10 @@ found in the LICENSE file.
-     <item type="id" name="pomelo_read_aloud" />
+@@ -72,7 +72,10 @@ found in the LICENSE file.
      <item type="id" name="pomelo_reader" />
      <item type="id" name="pomelo_reader_look" />
+     <item type="id" name="pomelo_recent_tabs" />
 +    <item type="id" name="pomelo_save_offline" />
      <item type="id" name="pomelo_save_pdf" />
 +    <item type="id" name="pomelo_saved_pages" />
 +    <item type="id" name="pomelo_search_engines" />
      <item type="id" name="pomelo_sessions" />
      <item type="id" name="pomelo_split_root" />
-     <item type="id" name="pomelo_sync_now" />
+     <item type="id" name="pomelo_split_view" />
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
-index eef93f5..b866b32 100644
+index 579c2c2..fbd229a 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
 @@ -173,6 +173,7 @@ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
@@ -22,10 +22,10 @@ index eef93f5..b866b32 100644
  import org.chromium.chrome.browser.ntp.NewTabPageUma;
  import org.chromium.chrome.browser.offlinepages.OfflinePageUtils;
 +import org.chromium.chrome.browser.pomelo.PomeloPhone;
+ import org.chromium.chrome.browser.pomelo.PomeloTabs;
  import org.chromium.chrome.browser.pomelo.PomeloTools;
  import org.chromium.chrome.browser.omaha.UpdateMenuItemHelper;
- import org.chromium.chrome.browser.omaha.inline.InAppUpdateController;
-@@ -2204,6 +2205,9 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+@@ -2205,6 +2206,9 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
          if (PomeloTools.handleVolumeKey(this, event)) {
              return true;
          }
@@ -36,7 +36,7 @@ index eef93f5..b866b32 100644
              return true;
          }
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
-index 7468ff2..39c26e3 100644
+index 7468ff2..816608b 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
 @@ -13,6 +13,16 @@ import android.database.Cursor;
@@ -769,10 +769,10 @@ index 7468ff2..39c26e3 100644
          final long id;
          final String title;
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-index d3e5825..a884e2c 100644
+index b255b0b..2edf7ae 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-@@ -337,6 +337,9 @@ public class MoreToolsItemBuilder {
+@@ -343,6 +343,9 @@ public class MoreToolsItemBuilder {
          PomeloTools.retitle(dataSaver, PomeloPhone.dataSaverTitle());
          items.add(dataSaver);
          items.add(pomeloItem(R.id.pomelo_downloads, R.string.menu_pomelo_downloads));
@@ -783,10 +783,10 @@ index d3e5825..a884e2c 100644
          return items;
      }
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 89281be..88fdfa2 100644
+index 512f3ca..9859eac 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4605,6 +4605,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+@@ -4614,6 +4614,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
        <message name="IDS_MENU_POMELO_DOWNLOADS" desc="Menu item that lists media downloads started from page media. [CHAR_LIMIT=27]">
          Media downloads
        </message>

@@ -1,5 +1,5 @@
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
-index 8c37c86..3a522d1 100644
+index d40fe1c..9f99775 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
 @@ -1017,6 +1017,7 @@ chrome_java_sources = [
@@ -8,10 +8,10 @@ index 8c37c86..3a522d1 100644
    "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
 +  "java/src/org/chromium/chrome/browser/pomelo/PomeloNineteen.java",
    "java/src/org/chromium/chrome/browser/pomelo/PomeloPage.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTabs.java",
    "java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java",
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
 diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
-index 9fda581..2beed17 100644
+index ac36c8a..8a4dc3f 100644
 --- a/chrome/android/java/res/values/ids.xml
 +++ b/chrome/android/java/res/values/ids.xml
 @@ -66,6 +66,7 @@ found in the LICENSE file.
@@ -22,10 +22,10 @@ index 9fda581..2beed17 100644
      <item type="id" name="pomelo_navigate_back" />
      <item type="id" name="pomelo_navigate_forward" />
      <item type="id" name="pomelo_night_mode" />
-@@ -73,6 +74,7 @@ found in the LICENSE file.
-     <item type="id" name="pomelo_read_aloud" />
+@@ -74,6 +75,7 @@ found in the LICENSE file.
      <item type="id" name="pomelo_reader" />
      <item type="id" name="pomelo_reader_look" />
+     <item type="id" name="pomelo_recent_tabs" />
 +    <item type="id" name="pomelo_remember_zoom" />
      <item type="id" name="pomelo_save_offline" />
      <item type="id" name="pomelo_save_pdf" />
@@ -511,7 +511,7 @@ index 0000000..9850ab0
 +    }
 +}
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-index 514e338..e49901f 100644
+index 4a82cd8..e82b8b5 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
 @@ -95,6 +95,7 @@ public class PomeloTools {
@@ -522,7 +522,7 @@ index 514e338..e49901f 100644
          if (PomeloDesk.handleMenuAction(activity, id)) return true;
          if (PomeloMore.handleMenuAction(activity, id)) return true;
          if (PomeloFive.handleMenuAction(activity, id)) return true;
-@@ -143,6 +144,7 @@ public class PomeloTools {
+@@ -144,6 +145,7 @@ public class PomeloTools {
          PomeloMore.applyCustomUserAgent(tab);
          PomeloFive.onPageFinished(tab);
          PomeloPage.onPageFinished(tab);
@@ -531,7 +531,7 @@ index 514e338..e49901f 100644
          if (code.isEmpty()) return;
          runOnPage(webContents, code, null);
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-index afa1603..07f1ca3 100644
+index 95da652..d7ea1e3 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 @@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
@@ -540,9 +540,9 @@ index afa1603..07f1ca3 100644
  import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 +import org.chromium.chrome.browser.pomelo.PomeloNineteen;
  import org.chromium.chrome.browser.pomelo.PomeloPage;
+ import org.chromium.chrome.browser.pomelo.PomeloTabs;
  import org.chromium.chrome.browser.pomelo.PomeloPhone;
- import org.chromium.chrome.browser.pomelo.PomeloTools;
-@@ -346,6 +347,13 @@ public class MoreToolsItemBuilder {
+@@ -352,6 +353,13 @@ public class MoreToolsItemBuilder {
                          R.id.pomelo_translate_selection,
                          R.string.menu_pomelo_translate_selection));
          items.add(pomeloItem(R.id.pomelo_night_mode, R.string.menu_pomelo_night_mode));
@@ -557,10 +557,10 @@ index afa1603..07f1ca3 100644
          return items;
      }
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 71502b4..9e57671 100644
+index e31d346..b2b260f 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4623,6 +4623,12 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+@@ -4632,6 +4632,12 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
        <message name="IDS_MENU_POMELO_NIGHT_MODE" desc="Menu item that chooses when night mode is on. [CHAR_LIMIT=27]">
          Night mode
        </message>

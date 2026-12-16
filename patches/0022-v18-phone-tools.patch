@@ -21,7 +21,7 @@ index 7d31a5f..b44fbf2 100644
           Java heap limit (32Mb on Nexus S, 48Mb on Xoom). -->
        <application android:name="{% block application_name %}org.chromium.chrome.browser.base.SplitChromeApplication{% endblock %}"
 diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
-index a023d52..9fda581 100644
+index a3805ff..ac36c8a 100644
 --- a/chrome/android/java/res/values/ids.xml
 +++ b/chrome/android/java/res/values/ids.xml
 @@ -52,6 +52,7 @@ found in the LICENSE file.
@@ -40,16 +40,16 @@ index a023d52..9fda581 100644
      <item type="id" name="pomelo_notes" />
      <item type="id" name="pomelo_read_aloud" />
      <item type="id" name="pomelo_reader" />
-@@ -81,6 +83,7 @@ found in the LICENSE file.
-     <item type="id" name="pomelo_sync_server" />
-     <item type="id" name="pomelo_tab_group" />
+@@ -85,6 +87,7 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_tab_search" />
+     <item type="id" name="pomelo_tab_split_pane" />
      <item type="id" name="pomelo_translate" />
 +    <item type="id" name="pomelo_translate_selection" />
      <item type="id" name="pomelo_user_agent" />
      <item type="id" name="pomelo_userscripts" />
      <item type="id" name="pomelo_capture_page" />
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
-index b866b32..2b3b0e0 100644
+index fbd229a..49e688e 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
 @@ -168,6 +168,7 @@ import org.chromium.chrome.browser.modaldialog.TabModalLifetimeHandler;
@@ -60,7 +60,7 @@ index b866b32..2b3b0e0 100644
  import org.chromium.chrome.browser.night_mode.SystemNightModeMonitor;
  import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
  import org.chromium.chrome.browser.night_mode.WebContentsDarkModeMessageController;
-@@ -1863,6 +1864,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+@@ -1864,6 +1865,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
      public void onResume() {
          incrementCounter(ChromePreferenceKeys.UMA_ON_RESUME_COUNTER);
          super.onResume();
@@ -69,7 +69,7 @@ index b866b32..2b3b0e0 100644
  
      @Override
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
-index 39c26e3..d596106 100644
+index 816608b..0bdd94e 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java
 @@ -6,9 +6,14 @@ package org.chromium.chrome.browser.pomelo;
@@ -283,7 +283,7 @@ index 39c26e3..d596106 100644
          final long id;
          final String title;
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-index 1d54038..514e338 100644
+index b113efb..4a82cd8 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
 @@ -26,6 +26,7 @@ import org.chromium.chrome.browser.app.ChromeActivity;
@@ -303,10 +303,10 @@ index 1d54038..514e338 100644
  
      public static boolean handleVolumeKey(ChromeActivity activity, KeyEvent event) {
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-index a884e2c..afa1603 100644
+index 2edf7ae..95da652 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-@@ -340,6 +340,12 @@ public class MoreToolsItemBuilder {
+@@ -346,6 +346,12 @@ public class MoreToolsItemBuilder {
          items.add(pomeloItem(R.id.pomelo_search_engines, R.string.menu_pomelo_search_engines));
          items.add(pomeloItem(R.id.pomelo_save_offline, R.string.menu_pomelo_save_offline));
          items.add(pomeloItem(R.id.pomelo_saved_pages, R.string.menu_pomelo_saved_pages));
@@ -675,10 +675,10 @@ index bce64b4..3ad4cb1 100644
  
      @Override
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 88fdfa2..71502b4 100644
+index 9859eac..e31d346 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4614,6 +4614,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+@@ -4623,6 +4623,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
        <message name="IDS_MENU_POMELO_SAVED_PAGES" desc="Menu item that lists pages saved for offline reading. [CHAR_LIMIT=27]">
          Saved pages
        </message>
