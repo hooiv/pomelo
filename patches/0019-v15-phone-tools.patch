@@ -21,22 +21,22 @@ sync identity.
 The WebSettings setter forwards to the generated Settings method.
 
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
-index 3ad62b7..a7cccb6 100644
+index 9f99775..00806ad 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
-@@ -1017,6 +1017,7 @@ chrome_java_sources = [
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloDesk.java",
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloFive.java",
-   "java/src/org/chromium/chrome/browser/pomelo/PomeloMore.java",
+@@ -1021,6 +1021,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloPage.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloTabs.java",
+   "java/src/org/chromium/chrome/browser/pomelo/PomeloPhone.java",
 +  "java/src/org/chromium/chrome/browser/pomelo/PomeloPrivacy.java",
    "java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java",
    "java/src/org/chromium/chrome/browser/privacy/settings/DoNotTrackSettings.java",
    "java/src/org/chromium/chrome/browser/privacy/settings/IncognitoLockSettings.java",
 diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
-index 26ba319..287df95 100644
+index 8a4dc3f..82bdb8d 100644
 --- a/chrome/android/java/res/values/ids.xml
 +++ b/chrome/android/java/res/values/ids.xml
-@@ -58,6 +58,7 @@ found in the LICENSE file.
+@@ -61,6 +61,7 @@ found in the LICENSE file.
      <item type="id" name="pomelo_easylist" />
      <item type="id" name="pomelo_edge_swipe" />
      <item type="id" name="pomelo_filters" />
@@ -44,12 +44,13 @@ index 26ba319..287df95 100644
      <item type="id" name="pomelo_float_video" />
      <item type="id" name="pomelo_force_zoom" />
      <item type="id" name="pomelo_group_strip" />
-@@ -70,7 +71,9 @@ found in the LICENSE file.
-     <item type="id" name="pomelo_reader_look" />
-     <item type="id" name="pomelo_save_pdf" />
+@@ -81,8 +82,10 @@ found in the LICENSE file.
+     <item type="id" name="pomelo_saved_pages" />
+     <item type="id" name="pomelo_search_engines" />
      <item type="id" name="pomelo_sessions" />
 +    <item type="id" name="pomelo_site_data" />
      <item type="id" name="pomelo_split_root" />
+     <item type="id" name="pomelo_split_view" />
 +    <item type="id" name="pomelo_strip_tracking" />
      <item type="id" name="pomelo_sync_now" />
      <item type="id" name="pomelo_sync_server" />
@@ -172,33 +173,33 @@ index 0000000..5287949
 +    }
 +}
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-index 9ba8054..d79a3dc 100644
+index e82b8b5..679cc15 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/pomelo/PomeloTools.java
-@@ -95,6 +95,7 @@ public class PomeloTools {
-         if (PomeloDesk.handleMenuAction(activity, id)) return true;
-         if (PomeloMore.handleMenuAction(activity, id)) return true;
-         if (PomeloFive.handleMenuAction(activity, id)) return true;
+@@ -102,6 +102,7 @@ public class PomeloTools {
+         if (PomeloPage.handleMenuAction(activity, id)) return true;
+         if (PomeloTabs.handleMenuAction(activity, id)) return true;
+         if (PomeloPhone.handleMenuAction(activity, id)) return true;
 +        if (PomeloPrivacy.handleMenuAction(activity, id)) return true;
          if (id == R.id.pomelo_float_video) {
              floatVideo(activity);
              return true;
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-index f22f41c..643ac02 100644
+index d7ea1e3..bb73d83 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/MoreToolsItemBuilder.java
-@@ -17,6 +17,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
- import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
- import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
- import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+@@ -21,6 +21,7 @@ import org.chromium.chrome.browser.pomelo.PomeloNineteen;
+ import org.chromium.chrome.browser.pomelo.PomeloPage;
+ import org.chromium.chrome.browser.pomelo.PomeloTabs;
+ import org.chromium.chrome.browser.pomelo.PomeloPhone;
 +import org.chromium.chrome.browser.pomelo.PomeloPrivacy;
  import org.chromium.chrome.browser.pomelo.PomeloTools;
  import org.chromium.chrome.browser.profiles.Profile;
  import org.chromium.chrome.browser.readaloud.ReadAloudController;
-@@ -321,6 +322,15 @@ public class MoreToolsItemBuilder {
-         items.add(pomeloItem(R.id.pomelo_sync_now, R.string.menu_pomelo_sync_now));
-         items.add(pomeloItem(R.id.pomelo_group_strip, R.string.menu_pomelo_group_strip));
-         items.add(pomeloItem(R.id.pomelo_edge_swipe, R.string.menu_pomelo_edge_swipe));
+@@ -360,6 +361,15 @@ public class MoreToolsItemBuilder {
+                 pomeloItem(R.id.pomelo_remember_zoom, R.string.menu_pomelo_remember_zoom);
+         PomeloTools.retitle(remember, PomeloNineteen.rememberTitle());
+         items.add(remember);
 +        ListItem fingerprint =
 +                pomeloItem(R.id.pomelo_fingerprint, R.string.menu_pomelo_fingerprint);
 +        PomeloTools.retitle(fingerprint, PomeloPrivacy.fingerprintTitle());
@@ -212,10 +213,10 @@ index f22f41c..643ac02 100644
          return items;
      }
 diff --git a/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java b/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
-index e55c8cc..cb4272e 100644
+index aa338fe..c4e1478 100644
 --- a/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
 +++ b/chrome/browser/android/content/java/src/org/chromium/chrome/browser/content/ContentUtils.java
-@@ -74,6 +74,25 @@ public class ContentUtils {
+@@ -79,6 +79,25 @@ public class ContentUtils {
          return rules == null ? "" : rules;
      }
  
@@ -242,10 +243,10 @@ index e55c8cc..cb4272e 100644
      @CalledByNative
      @JniType("std::string")
 diff --git a/chrome/browser/android/pomelo/pomelo_request_throttle.cc b/chrome/browser/android/pomelo/pomelo_request_throttle.cc
-index 868717b..5e7c24e 100644
+index 95b30cb..6c079a0 100644
 --- a/chrome/browser/android/pomelo/pomelo_request_throttle.cc
 +++ b/chrome/browser/android/pomelo/pomelo_request_throttle.cc
-@@ -422,6 +422,108 @@ void RememberMedia(const GURL& url) {
+@@ -476,6 +476,108 @@ void RememberMedia(const GURL& url) {
    }
  }
  
@@ -354,7 +355,7 @@ index 868717b..5e7c24e 100644
  class PomeloRequestThrottle : public blink::URLLoaderThrottle {
   public:
    PomeloRequestThrottle() = default;
-@@ -432,6 +534,10 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
+@@ -486,6 +588,10 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
    void WillStartRequest(network::ResourceRequest* request,
                          bool* defer) override {
      is_main_frame_ = request->is_outermost_main_frame;
@@ -365,7 +366,7 @@ index 868717b..5e7c24e 100644
      Consider(request->url, request->destination, std::string_view());
    }
  
-@@ -441,6 +547,10 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
+@@ -495,6 +601,10 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
        bool* defer,
        network::HttpRequestHeadersUpdateParams* headers_update_params)
        override {
@@ -376,7 +377,7 @@ index 868717b..5e7c24e 100644
      Consider(redirect_info->new_url, network::mojom::RequestDestination::kEmpty,
               response_head.mime_type);
    }
-@@ -473,6 +583,7 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
+@@ -537,6 +647,7 @@ class PomeloRequestThrottle : public blink::URLLoaderThrottle {
    }
  
    bool is_main_frame_ = false;
@@ -384,7 +385,7 @@ index 868717b..5e7c24e 100644
  };
  
  }  // namespace
-@@ -481,6 +592,11 @@ void SetAdBlockEnabled(bool enabled) {
+@@ -545,6 +656,11 @@ void SetAdBlockEnabled(bool enabled) {
    adblock_enabled().store(enabled);
  }
  
@@ -397,11 +398,11 @@ index 868717b..5e7c24e 100644
    return adblock_enabled().load();
  }
 diff --git a/chrome/browser/android/pomelo/pomelo_request_throttle.h b/chrome/browser/android/pomelo/pomelo_request_throttle.h
-index f70d14a..a6d34eb 100644
+index 588def5..1f0afbe 100644
 --- a/chrome/browser/android/pomelo/pomelo_request_throttle.h
 +++ b/chrome/browser/android/pomelo/pomelo_request_throttle.h
-@@ -20,6 +20,9 @@ void SetAdBlockEnabled(bool enabled);
- bool IsAdBlockEnabled();
+@@ -25,6 +25,9 @@ void SetDataSaverEnabled(bool enabled);
+ 
  std::string GetMediaUrls();
  
 +// User setting for the document-start fingerprint script. False when off.
@@ -435,12 +436,12 @@ index 1005221..c57b9a6 100644
      // Ensure images can zoom out and will scale to fit the viewport width.
      prefs_changed |= (web_prefs->default_minimum_page_scale_factor !=
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-index 704304b..1134ae8 100644
+index b2b260f..020dbe6 100644
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4584,6 +4584,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
-       <message name="IDS_MENU_POMELO_EDGE_SWIPE" desc="Menu item that toggles edge swipe navigation. [CHAR_LIMIT=27]">
-         Edge swipe
+@@ -4638,6 +4638,15 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+       <message name="IDS_MENU_POMELO_REMEMBER_ZOOM" desc="Menu item for remembering the zoom level of each site. [CHAR_LIMIT=27]">
+         Remember zoom
        </message>
 +      <message name="IDS_MENU_POMELO_FINGERPRINT" desc="Menu item that toggles fingerprint reduction for canvas and similar APIs. [CHAR_LIMIT=27]">
 +        Fingerprinting
@@ -525,18 +526,6 @@ index afe27dc..496d701 100644
    virtual void SetPresentationReceiver(bool) = 0;
    virtual void SetAvailablePointerTypes(int) = 0;
    virtual void SetPrimaryPointerType(blink::mojom::PointerType) = 0;
-diff --git a/third_party/blink/renderer/core/exported/web_settings_impl.h b/third_party/blink/renderer/core/exported/web_settings_impl.h
-index 3d88391..845a73d 100644
---- a/third_party/blink/renderer/core/exported/web_settings_impl.h
-+++ b/third_party/blink/renderer/core/exported/web_settings_impl.h
-@@ -138,6 +138,7 @@ class CORE_EXPORT WebSettingsImpl final : public WebSettings {
-   void SetPasswordEchoEnabledPhysical(bool) override;
-   void SetPasswordEchoEnabledTouch(bool) override;
-   void SetPluginsEnabled(bool) override;
-+  void SetPomeloReduceFingerprinting(bool) override;
-   void SetAvailablePointerTypes(int) override;
-   void SetPrimaryPointerType(mojom::blink::PointerType) override;
-   void SetAvailableHoverTypes(int) override;
 diff --git a/third_party/blink/renderer/core/exported/web_settings_impl.cc b/third_party/blink/renderer/core/exported/web_settings_impl.cc
 index 573e439..016db7b 100644
 --- a/third_party/blink/renderer/core/exported/web_settings_impl.cc
@@ -552,6 +541,18 @@ index 573e439..016db7b 100644
  void WebSettingsImpl::SetAvailablePointerTypes(int pointers) {
    dev_tools_emulator_->SetAvailablePointerTypes(pointers);
  }
+diff --git a/third_party/blink/renderer/core/exported/web_settings_impl.h b/third_party/blink/renderer/core/exported/web_settings_impl.h
+index 3d88391..845a73d 100644
+--- a/third_party/blink/renderer/core/exported/web_settings_impl.h
++++ b/third_party/blink/renderer/core/exported/web_settings_impl.h
+@@ -138,6 +138,7 @@ class CORE_EXPORT WebSettingsImpl final : public WebSettings {
+   void SetPasswordEchoEnabledPhysical(bool) override;
+   void SetPasswordEchoEnabledTouch(bool) override;
+   void SetPluginsEnabled(bool) override;
++  void SetPomeloReduceFingerprinting(bool) override;
+   void SetAvailablePointerTypes(int) override;
+   void SetPrimaryPointerType(mojom::blink::PointerType) override;
+   void SetAvailableHoverTypes(int) override;
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
 index 5aca41e..2c3367a 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
@@ -565,7 +566,7 @@ index 5aca41e..2c3367a 100644
    settings->SetAccessibilityAlwaysShowFocus(prefs.always_show_focus);
    settings->SetAutoplayPolicy(prefs.autoplay_policy);
 diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
-index 05c0da0..7b50503 100644
+index 05c0da0..a3f57c4 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
 @@ -98,6 +98,7 @@
