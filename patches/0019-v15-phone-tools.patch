@@ -778,7 +778,7 @@ index 05c0da0..7b50503 100644
        CoreInitializer::GetInstance().OnClearWindowObjectInMainWorld(*document,
                                                                      *settings);
 +      if (settings && settings->GetPomeloReduceFingerprinting() && window &&
-+          document->Url().ProtocolIsInHTTPFamily()) {
++          document->Url().ProtocolIsInHttpFamily()) {
 +        ClassicScript::CreateUnspecifiedScript(
 +            PomeloFingerprintProtectionSource(),
 +            ScriptSourceLocationType::kInternal)
